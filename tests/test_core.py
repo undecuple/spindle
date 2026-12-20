@@ -1,0 +1,143 @@
+"""Pure-Python tests of the neutral schema and the reader registry. Run: python3 -m unittest discover -s tests"""
+import copy
+import os
+import sys
+import tempfile
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import fixture  # noqa: E402
+from spindle.core import registry, schema  # noqa: E402
+
+
+class SchemaTest(unittest.TestCase):
+    def setUp(self):
+        self.scene = fixture.scene()
+
+    def test_fixture_is_valid(self):
+        self.assertIs(schema.validate(self.scene), self.scene)
+
+    def test_minimal_scene(self):
+        schema.validate({"schema": schema.SCHEMA, "version": 1})
+
+    def broken(self, change, expect):
+        scene = copy.deepcopy(self.scene)
+        change(scene)
+        with self.assertRaises(schema.SchemaError) as caught:
+            schema.validate(scene)
+        self.assertIn(expect, str(caught.exception))
+
+    def test_rejections(self):
+        cases = [
+            (lambda s: s.update(version=2), "scene:"),
+            (lambda s: s["units"].update(up="X"), "units.up"),
+            (lambda s: s["meshes"][0]["faces"].append([0, 0, 1]), "meshes[0].faces[6]"),
+            (lambda s: s["meshes"][0]["faces"].append([0, 1, 99]), "meshes[0].faces[6]"),
+            (lambda s: s["meshes"][0]["normals"].pop(), "meshes[0].normals"),
+            (lambda s: s["meshes"][0]["uvs"][0].append([0, 0]), "meshes[0].uvs[0]"),
+            (lambda s: s["meshes"][0]["face_materials"].__setitem__(0, 7), "meshes[0].face_materials[0]"),
+            (lambda s: s["meshes"][1]["skin"]["joints"][0].__setitem__(0, 3), "meshes[1].skin.joints[0]"),
+            (lambda s: s["meshes"][1]["skin"]["weights"][0].__setitem__(0, -1), "meshes[1].skin.weights[0]"),
+            (lambda s: s["materials"][0].update(roughness=2), "materials[0].roughness"),
+            (lambda s: s["materials"][2].update(alpha_mode="HASHED"), "materials[2].alpha_mode"),
+            (lambda s: s["materials"][0].update(base_color_texture=5), "materials[0].base_color_texture"),
+            (lambda s: s["skeletons"][0]["bones"][0].update(parent=1), "bones[0].parent"),
+            (lambda s: s["skeletons"][0]["bones"][2].update(name="mid"), "duplicate bone name"),
+            (lambda s: s["skeletons"][0]["bones"][1].update(matrix=[[1, 0, 0]]), "bones[1].matrix"),
+            (lambda s: s["animations"][0]["tracks"][0].update(bone="nose"), "tracks[0].bone"),
+            (lambda s: s["animations"][0]["tracks"][0].update(frames=[1, 1, 30]), "strictly increasing"),
+            (lambda s: s["animations"][0]["tracks"][0]["rotation"].pop(), "tracks[0].rotation"),
+            (lambda s: s["objects"][0].update(skeleton=0), "at most one of"),
+            (lambda s: s["objects"][4].update(armature=0), "objects[4].armature"),
+            (lambda s: s["objects"][0].update(parent=3), "objects[0].parent"),
+            (lambda s: s["objects"][0].update(properties={"x": [1]}), "objects[0].properties"),
+            (lambda s: s["textures"][0].update(colorspace="Linear"), "textures[0].colorspace"),
+            (lambda s: s["meshes"][0].update(name=""), "meshes[0]"),
+            (lambda s: s["materials"][2].update(alpha_compare="LESS"), "materials[2].alpha_compare"),
+            (lambda s: s["materials"][0]["textures"][0].update(wrap_t="BORDER"), "textures[0].wrap_t"),
+            (lambda s: s["materials"][0]["textures"][0].update(role="glow"), "textures[0].role"),
+            (lambda s: s["materials"][0]["textures"][0].update(uv=8), "textures[0].uv"),
+            (lambda s: s["materials"][0]["textures"][0].update(texture=9), "textures[0].texture"),
+            (lambda s: s["materials"][0]["textures"].append({"texture": 1, "role": "emission"}), "only one emission"),
+            (lambda s: s["materials"][0]["textures"].append({"texture": 0, "role": "base_color"}), "base_color_texture"),
+            (lambda s: s["materials"][4].update(depth_write="no"), "materials[4].depth_write"),
+            (lambda s: s["materials"][4]["blend"].update(mode="SCREEN"), "materials[4].blend"),
+            (lambda s: s["materials"][4].update(blend={"mode": "CUSTOM", "src": "ONE"}), "CUSTOM needs"),
+            (lambda s: s["meshes"][0].update(color_space="Linear"), "meshes[0].color_space"),
+            (lambda s: s["meshes"][0].update(color_scale=0), "meshes[0].color_scale"),
+            (lambda s: s["meshes"][1]["skin"]["weights"][0].__setitem__(0, 1.5), "must be 0 to 1"),
+            (lambda s: s["objects"][1]["colors"].pop(), "objects[1].colors"),
+            (lambda s: s["objects"][1]["colors"][0].__setitem__(0, 2), "objects[1].colors"),
+            (lambda s: s["objects"][1].update(instance_colors="bake"), "objects[1].instance_colors"),
+            (lambda s: s["objects"][5]["camera"].update(yfov=4), "objects[5].camera.yfov"),
+            (lambda s: s["objects"][5]["camera"].update(znear=300), "objects[5].camera"),
+            (lambda s: s["objects"][5].update(mesh=0), "at most one of"),
+            (lambda s: s["animations"][2].update(skeleton=0), "exactly one of"),
+            (lambda s: s["animations"][2].update(object=3), "animations[2].object"),
+            (lambda s: s["animations"][2]["tracks"][0].update(bone="root"), "have no bone"),
+        ]
+        for change, expect in cases:
+            with self.subTest(expect=expect):
+                self.broken(change, expect)
+
+
+class RegistryTest(unittest.TestCase):
+    def reader(self, **extra):
+        values = dict(id="demo.level", title="demo", label="Demo level", read=lambda path, options: {},
+                      extensions=(".lvl",))
+        values.update(extra)
+        return registry.Reader(**values)
+
+    def test_add_get_and_match(self):
+        reg = registry.Registry()
+        reg.add(self.reader())
+        self.assertEqual(reg.get("demo.level").label, "Demo level")
+        self.assertEqual([r.id for r in reg.for_path("/x/A.LVL")], ["demo.level"])
+        self.assertEqual(reg.for_path("/x/a.bin"), [])
+        reg.remove("demo.level")
+        self.assertEqual(reg.all(), [])
+
+    def test_rejections(self):
+        reg = registry.Registry()
+        reg.add(self.reader())
+        for bad in (self.reader(), self.reader(id="Demo.Level"), self.reader(id="other.level"),
+                    self.reader(id="demo.x", read=None)):
+            with self.subTest(id=bad.id), self.assertRaises(registry.RegistryError):
+                reg.add(bad)
+        with self.assertRaises(registry.RegistryError) as caught:
+            reg.get("demo.missing")
+        self.assertIn("demo.level", str(caught.exception))
+
+    def test_load_formats_discovers_packages(self):
+        with tempfile.TemporaryDirectory() as root:
+            pkg = os.path.join(root, "fakeformats")
+            os.makedirs(os.path.join(pkg, "demo"))
+            os.makedirs(os.path.join(pkg, "empty_folder"))      # no __init__.py: ignored
+            open(os.path.join(pkg, "__init__.py"), "w").close()
+            with open(os.path.join(pkg, "demo", "__init__.py"), "w") as stream:
+                stream.write("from spindle.core.registry import Reader\n"
+                             "def register_readers(r):\n"
+                             "    r.add(Reader(id='demo.level', title='demo', label='Demo', read=lambda p, o: {}))\n")
+            sys.path.insert(0, root)
+            try:
+                reg = registry.Registry()
+                self.assertEqual(registry.load_formats("fakeformats", reg), ["demo"])
+                self.assertEqual([r.id for r in reg.all()], ["demo.level"])
+            finally:
+                sys.path.remove(root)
+                for name in [m for m in sys.modules if m.startswith("fakeformats")]:
+                    del sys.modules[name]
+
+    def test_real_formats_folder_loads(self):
+        # Loading the real formats/ folder must succeed; each reader belongs to a loaded title package.
+        reg = registry.Registry()
+        loaded = registry.load_formats("spindle.formats", reg)
+        self.assertLessEqual(set(loaded), {"kz2", "kz3", "rc"})
+        self.assertTrue(all(r.title in loaded for r in reg.all()))
+
+
+if __name__ == "__main__":
+    unittest.main()

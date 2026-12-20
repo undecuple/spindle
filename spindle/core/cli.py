@@ -1,0 +1,100 @@
+"""Headless entry point for local builds and tests.
+
+    blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- COMMAND ...
+
+Commands:
+    readers                                       list the registered readers
+    scene  SCENE.json OUT.glb [--blend OUT.blend] build a neutral scene file and export it
+    read   READER_ID INPUT OUT.glb [--blend OUT.blend] [--option KEY=VALUE ...]
+                                                  run a reader on the player's file, build and export
+Export options for scene and read: --cameras (include cameras, for cinematic tools; ports leave them out) and
+--instance-colors sidecar|inline (where per-instance vertex colours go; default sidecar).
+
+Exit codes: 0 done, 1 build or export failed, 2 bad arguments, input or scene. Blender's own --python-exit-code 1
+turns an unexpected Python error into 1 as well.
+"""
+import argparse
+import json
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+import bpy  # noqa: E402
+
+from spindle.core import build, export, registry, schema  # noqa: E402
+
+
+def empty_scene():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+
+def finish(scene, folder, out, blend, cameras=False, instance_colors="sidecar"):
+    empty_scene()
+    collection = build.build(scene, folder)
+    passed = export.export_gltf(os.path.abspath(out), collection, instance_colors=instance_colors,
+                                export_cameras=cameras)
+    if blend:
+        bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(blend))
+    print(f"spindle: wrote {out} ({len(collection.all_objects)} objects; exporter options {len(passed)})")
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(prog="spindle", description="Spindle headless commands")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("readers")
+    s = sub.add_parser("scene")
+    s.add_argument("scene")
+    s.add_argument("out")
+    s.add_argument("--blend")
+    r = sub.add_parser("read")
+    for p in (s, r):
+        p.add_argument("--cameras", action="store_true")
+        p.add_argument("--instance-colors", choices=("sidecar", "inline"), default="sidecar")
+    r.add_argument("reader")
+    r.add_argument("input")
+    r.add_argument("out")
+    r.add_argument("--blend")
+    r.add_argument("--option", action="append", default=[])
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as stop:
+        return 2 if stop.code else 0
+    registry.load_formats()
+    try:
+        if args.command == "readers":
+            for reader in registry.registry.all():
+                print(f"{reader.id}\t{reader.label}\t{' '.join(reader.extensions)}")
+            return 0
+        if args.command == "scene":
+            with open(args.scene, encoding="utf-8") as stream:
+                scene = json.load(stream)
+            schema.validate(scene)
+            finish(scene, os.path.dirname(os.path.abspath(args.scene)), args.out, args.blend,
+                   args.cameras, args.instance_colors)
+            return 0
+        reader = registry.registry.get(args.reader)
+        options = {}
+        for item in args.option:
+            key, sep, value = item.partition("=")
+            if not sep:
+                raise registry.RegistryError(f"--option {item!r}: use KEY=VALUE")
+            options[key] = value
+        if not os.path.exists(args.input):
+            raise FileNotFoundError(args.input)
+        scene = schema.validate(reader.read(args.input, options))
+        finish(scene, os.path.dirname(os.path.abspath(args.input)), args.out, args.blend,
+               args.cameras, args.instance_colors)
+        return 0
+    except (OSError, json.JSONDecodeError, schema.SchemaError, registry.RegistryError) as error:
+        print(f"spindle: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    code = main(argv)
+    if code:
+        sys.exit(code)

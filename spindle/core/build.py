@@ -1,0 +1,431 @@
+"""Build a neutral scene (core/schema.py) in Blender: textures, materials, meshes, skins, skeletons, animations
+and placed, instanced objects. Needs bpy; everything is created inside one new collection."""
+import os
+
+import bpy
+from mathutils import Matrix, Quaternion, Vector
+
+from .schema import validate
+
+# Source Y-up to Blender Z-up: (x, y, z) -> (x, -z, y).
+Y_UP = Matrix(((1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
+
+
+class Space:
+    """Axis and unit conversion from the source convention to Blender's."""
+
+    def __init__(self, units):
+        self.scale = float(units.get("scale", 1.0))
+        self.axes = Y_UP if units.get("up", "Z") == "Y" else Matrix.Identity(4)
+        self.axes3 = self.axes.to_3x3()
+
+    def point(self, p):
+        return self.axes3 @ Vector(p) * self.scale
+
+    def direction(self, d):
+        return (self.axes3 @ Vector(d)).normalized()
+
+    def object_matrix(self, translation, rotation, scale):
+        local = Matrix.LocRotScale(Vector(translation) * self.scale, Quaternion(rotation), Vector(scale))
+        return self.axes @ local @ self.axes.inverted()
+
+    def camera_matrix(self, translation, rotation, scale):
+        # A camera's own frame (looking down -Z, +Y up) is the same in both conventions: convert placement only.
+        local = Matrix.LocRotScale(Vector(translation) * self.scale, Quaternion(rotation), Vector(scale))
+        return self.axes @ local
+
+    def bone_matrix(self, rows):
+        m = Matrix(rows)
+        m.translation = m.translation * self.scale
+        # The bone's own frame stays as it is, so pose values from the source need no conversion.
+        return self.axes @ m
+
+
+def _textures(scene, folder):
+    images = []
+    for tex in scene.get("textures", []):
+        path = tex["path"] if os.path.isabs(tex["path"]) else os.path.join(folder, tex["path"])
+        image = bpy.data.images.load(path, check_existing=True)
+        image.name = tex["name"]
+        image.colorspace_settings.name = tex.get("colorspace", "sRGB")
+        images.append(image)
+    return images
+
+
+WRAP_EXTENSION = {"REPEAT": "REPEAT", "CLAMP": "EXTEND", "MIRROR": "MIRROR"}
+
+
+def uv_name(layer):
+    return "UVMap" if layer == 0 else f"UVMap.{layer:03d}"
+
+
+def srgb_to_linear(c):
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def _slots(spec):
+    """The material's texture slots, with the two shorthand fields turned into slots."""
+    slots = [dict(s) for s in spec.get("textures", [])]
+    if spec.get("base_color_texture") is not None:
+        slots.insert(0, {"texture": spec["base_color_texture"], "role": "base_color"})
+    if spec.get("normal_texture") is not None:
+        slots.append({"texture": spec["normal_texture"], "role": "normal"})
+    return slots
+
+
+def _image_node(nodes, links, image, slot, x, y):
+    """An image texture node with the slot's UV layer, filter and per-axis wrap.
+
+    Equal wraps use the node's extension. Different wraps use the pattern the glTF exporter recognises: the
+    node set to Extend, fed by Separate XYZ -> Math Wrap(0, 1) for REPEAT or Ping-Pong(1) for MIRROR, or nothing
+    for CLAMP -> Combine XYZ."""
+    tex = nodes.new("ShaderNodeTexImage")
+    tex.image = image
+    tex.location = (x, y)
+    tex.interpolation = "Closest" if slot.get("filter", "LINEAR") == "NEAREST" else "Linear"
+    if slot.get("name"):
+        tex.label = slot["name"]
+    wrap_s, wrap_t = slot.get("wrap_s", "REPEAT"), slot.get("wrap_t", "REPEAT")
+    layer = slot.get("uv", 0)
+    source = None
+    if layer or wrap_s != wrap_t:
+        uv = nodes.new("ShaderNodeUVMap")
+        uv.uv_map = uv_name(layer)
+        uv.location = (x - 700, y)
+        source = uv.outputs["UV"]
+    if wrap_s == wrap_t:
+        tex.extension = WRAP_EXTENSION[wrap_s]
+        if source is not None:
+            links.new(source, tex.inputs["Vector"])
+        return tex
+    tex.extension = "EXTEND"
+    split = nodes.new("ShaderNodeSeparateXYZ")
+    split.location = (x - 520, y)
+    join = nodes.new("ShaderNodeCombineXYZ")
+    join.location = (x - 180, y)
+    links.new(source, split.inputs[0])
+    for axis, wrap in ((0, wrap_s), (1, wrap_t)):
+        value = split.outputs[axis]
+        if wrap == "REPEAT":
+            math = nodes.new("ShaderNodeMath")
+            math.operation = "WRAP"
+            # The exporter (and its importer) expect inputs 1 and 2 to be 0 and 1; both orders wrap into 0-1.
+            math.inputs[1].default_value = 0.0
+            math.inputs[2].default_value = 1.0
+        elif wrap == "MIRROR":
+            math = nodes.new("ShaderNodeMath")
+            math.operation = "PINGPONG"
+            math.inputs[1].default_value = 1.0
+        else:
+            math = None
+        if math is not None:
+            math.location = (x - 350, y - 120 * axis)
+            links.new(value, math.inputs[0])
+            value = math.outputs[0]
+        links.new(value, join.inputs[axis])
+    links.new(split.outputs[2], join.inputs[2])
+    links.new(join.outputs[0], tex.inputs["Vector"])
+    return tex
+
+
+def _materials(scene, images):
+    result = []
+    textures = scene.get("textures", [])
+    for spec in scene.get("materials", []):
+        mat = bpy.data.materials.new(spec["name"])
+        if not mat.node_tree:
+            mat.use_nodes = True
+        nodes, links = mat.node_tree.nodes, mat.node_tree.links
+        bsdf = next((n for n in nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is None:
+            nodes.clear()
+            bsdf = nodes.new("ShaderNodeBsdfPrincipled")
+            output = nodes.new("ShaderNodeOutputMaterial")
+            output.location = (300, 0)
+            links.new(bsdf.outputs["BSDF"], output.inputs["Surface"])
+        bsdf.inputs["Base Color"].default_value = spec.get("base_color", [0.8, 0.8, 0.8, 1.0])
+        bsdf.inputs["Alpha"].default_value = spec.get("base_color", [0, 0, 0, 1.0])[3]
+        bsdf.inputs["Roughness"].default_value = spec.get("roughness", 0.5)
+        bsdf.inputs["Metallic"].default_value = spec.get("metallic", 0.0)
+        mode = spec.get("alpha_mode", "OPAQUE")
+        recorded = []
+        for k, slot in enumerate(_slots(spec)):
+            role = slot.get("role", "base_color")
+            tex = _image_node(nodes, links, images[slot["texture"]], slot, -500, 300 - 320 * k)
+            if role == "base_color":
+                links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+                if mode != "OPAQUE":
+                    links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
+            elif role == "normal":
+                normal = nodes.new("ShaderNodeNormalMap")
+                normal.location = (-200, 300 - 320 * k)
+                if slot.get("uv", 0):
+                    normal.uv_map = uv_name(slot["uv"])
+                links.new(tex.outputs["Color"], normal.inputs["Color"])
+                links.new(normal.outputs["Normal"], bsdf.inputs["Normal"])
+            elif role == "emission":
+                links.new(tex.outputs["Color"], bsdf.inputs["Emission Color"])
+                bsdf.inputs["Emission Strength"].default_value = 1.0
+            elif role == "metallic_roughness":
+                split = nodes.new("ShaderNodeSeparateColor")
+                split.location = (-200, 300 - 320 * k)
+                links.new(tex.outputs["Color"], split.inputs["Color"])
+                links.new(split.outputs["Green"], bsdf.inputs["Roughness"])
+                links.new(split.outputs["Blue"], bsdf.inputs["Metallic"])
+            # occlusion and other slots stay unconnected; their records below carry them to the port.
+            record = {"texture": textures[slot["texture"]]["name"], "role": role, "uv": slot.get("uv", 0),
+                      "wrap_s": slot.get("wrap_s", "REPEAT"), "wrap_t": slot.get("wrap_t", "REPEAT"),
+                      "filter": slot.get("filter", "LINEAR")}
+            for key in ("name", "source"):
+                if key in slot:
+                    record[key] = slot[key]
+            recorded.append(record)
+        if recorded:
+            mat["spindle_textures"] = recorded
+        # Blender 4.2+ has no "clip" blend method. The preview is 1 - (alpha < cutoff), which keeps alpha >= cutoff
+        # exactly as glTF MASK and the game's GEQUAL test do, and which the glTF exporter recognises as alphaMode
+        # MASK with that cutoff. (A "Greater Than" node would also export as MASK, but its preview hides texels at
+        # exactly the cutoff: every texel of a material with cutoff 1.0.) GREATER is matched for 8-bit alpha by
+        # raising the cutoff one step.
+        if mode == "CLIP":
+            compare = spec.get("alpha_compare", "GEQUAL")
+            cutoff = spec.get("alpha_cutoff", 0.5)
+            effective = min(cutoff + 1 / 255, 1.0) if compare == "GREATER" else cutoff
+            below = nodes.new("ShaderNodeMath")
+            below.operation = "LESS_THAN"
+            below.inputs[1].default_value = effective
+            below.location = (-300, 0)
+            keep = nodes.new("ShaderNodeMath")
+            keep.operation = "SUBTRACT"
+            keep.inputs[0].default_value = 1.0
+            keep.location = (-150, 0)
+            alpha_link = bsdf.inputs["Alpha"].links
+            if alpha_link:
+                links.new(alpha_link[0].from_socket, below.inputs[0])
+            else:
+                below.inputs[0].default_value = bsdf.inputs["Alpha"].default_value
+            links.new(below.outputs[0], keep.inputs[1])
+            links.new(keep.outputs[0], bsdf.inputs["Alpha"])
+            mat["spindle_alpha"] = {"compare": compare, "cutoff": cutoff}
+        if hasattr(mat, "surface_render_method"):
+            mat.surface_render_method = "BLENDED" if mode == "BLEND" else "DITHERED"
+        mat.use_backface_culling = not spec.get("double_sided", False)
+        mat["spindle_alpha_mode"] = mode
+        if "depth_write" in spec:
+            mat["spindle_depth_write"] = spec["depth_write"]
+        if "blend" in spec:
+            mat["spindle_blend"] = spec["blend"]
+        for key, value in spec.get("properties", {}).items():
+            mat[key] = value
+        result.append(mat)
+    return result
+
+
+def _colour_layer(mesh, colours, space_name):
+    convert = space_name == "sRGB"
+    layer = mesh.color_attributes.get("Color") or mesh.color_attributes.new("Color", "FLOAT_COLOR", "POINT")
+    for i, c in enumerate(colours):
+        layer.data[i].color = [srgb_to_linear(x) for x in c[:3]] + [c[3]] if convert else c
+    mesh.color_attributes.active_color = layer
+    return layer
+
+
+def _mesh(spec, space, materials, skeletons):
+    mesh = bpy.data.meshes.new(spec["name"])
+    mesh.from_pydata([space.point(p) for p in spec["positions"]], [], [list(f) for f in spec["faces"]])
+    used = sorted(set(spec.get("face_materials", [])))
+    for index in used:
+        mesh.materials.append(materials[index])
+    if used:
+        slot = {m: i for i, m in enumerate(used)}
+        mesh.polygons.foreach_set("material_index", [slot[m] for m in spec["face_materials"]])
+    for layer, uvs in enumerate(spec.get("uvs", [])):
+        uv = mesh.uv_layers.new(name=uv_name(layer))
+        for loop in mesh.loops:
+            uv.data[loop.index].uv = uvs[loop.vertex_index]
+    if "colors" in spec:
+        _colour_layer(mesh, spec["colors"], spec.get("color_space", "linear"))
+    if "color_scale" in spec:
+        mesh["spindle_color_scale"] = spec["color_scale"]
+    if "skin" in spec and not spec["skin"].get("normalize", True):
+        mesh["spindle_skin_weights"] = "raw"
+    for key, value in spec.get("properties", {}).items():
+        mesh[key] = value
+    mesh.update()
+    mesh.validate(clean_customdata=False)
+    if "normals" in spec:
+        mesh.normals_split_custom_set_from_vertices([space.direction(n) for n in spec["normals"]])
+    return mesh
+
+
+def _skin(obj, spec, skeleton):
+    names = [b["name"] for b in skeleton["bones"]]
+    groups = [obj.vertex_groups.new(name=n) for n in names]
+    normalize = spec["skin"].get("normalize", True)
+    for v, (joints, weights) in enumerate(zip(spec["skin"]["joints"], spec["skin"]["weights"])):
+        total = sum(weights)
+        for j, w in zip(joints, weights):
+            if w > 0:
+                groups[j].add([v], (w / total if total else 0.0) if normalize else w, "REPLACE")
+
+
+def _armature(name, skeleton, space, collection):
+    data = bpy.data.armatures.new(name)
+    obj = bpy.data.objects.new(name, data)
+    collection.objects.link(obj)
+    view = bpy.context.view_layer
+    view.objects.active = obj
+    bpy.ops.object.mode_set(mode="EDIT")
+    bones = []
+    for spec in skeleton["bones"]:
+        bone = data.edit_bones.new(spec["name"])
+        bone.head = (0, 0, 0)
+        bone.tail = (0, spec.get("length", 0.1) * space.scale, 0)
+        bone.matrix = space.bone_matrix(spec["matrix"])
+        if spec.get("parent") is not None:
+            bone.parent = bones[spec["parent"]]
+        bones.append(bone)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    return obj
+
+
+def _stash(data, actions):
+    """Put each action on its own muted NLA track, which the glTF exporter writes as one animation."""
+    data.action = None
+    for action in actions:
+        track = data.nla_tracks.new()
+        track.name = action.name
+        track.strips.new(action.name, int(action.frame_range[0]), action)
+        track.mute = True
+
+
+def _finish_action(data, anim):
+    action = data.action
+    action.name = anim["name"]
+    action.use_fake_user = True
+    action["spindle_fps"] = anim.get("fps", 30)
+    return action
+
+
+def _animate(armature, animation, space):
+    data = armature.animation_data or armature.animation_data_create()
+    stashed = []
+    for anim in animation:
+        data.action = None
+        for track in anim["tracks"]:
+            pose = armature.pose.bones[track["bone"]]
+            pose.rotation_mode = "QUATERNION"
+            for k, frame in enumerate(track["frames"]):
+                if "location" in track:
+                    pose.location = Vector(track["location"][k]) * space.scale
+                    pose.keyframe_insert("location", frame=frame)
+                if "rotation" in track:
+                    pose.rotation_quaternion = track["rotation"][k]
+                    pose.keyframe_insert("rotation_quaternion", frame=frame)
+                if "scale" in track:
+                    pose.scale = track["scale"][k]
+                    pose.keyframe_insert("scale", frame=frame)
+        stashed.append(_finish_action(data, anim))
+    _stash(data, stashed)
+    for pose in armature.pose.bones:
+        pose.location, pose.rotation_quaternion, pose.scale = (0, 0, 0), (1, 0, 0, 0), (1, 1, 1)
+    return stashed
+
+
+def _animate_object(obj, spec, animation, space):
+    """Key an object's whole transform per frame, converting each key like the object's own placement."""
+    data = obj.animation_data or obj.animation_data_create()
+    rest = obj.matrix_basis.copy()
+    convert = space.camera_matrix if spec.get("camera") is not None else space.object_matrix
+    obj.rotation_mode = "QUATERNION"
+    stashed = []
+    for anim in animation:
+        data.action = None
+        track = anim["tracks"][0]
+        previous = None
+        for k, frame in enumerate(track["frames"]):
+            matrix = convert(track["location"][k] if "location" in track else spec.get("translation", (0, 0, 0)),
+                             track["rotation"][k] if "rotation" in track else spec.get("rotation", (1, 0, 0, 0)),
+                             track["scale"][k] if "scale" in track else spec.get("scale", (1, 1, 1)))
+            location, rotation, scale = matrix.decompose()
+            if previous is not None:
+                rotation.make_compatible(previous)
+            previous = rotation
+            obj.location, obj.rotation_quaternion, obj.scale = location, rotation, scale
+            for path in ("location", "rotation_quaternion", "scale"):
+                obj.keyframe_insert(path, frame=frame)
+        stashed.append(_finish_action(data, anim))
+    _stash(data, stashed)
+    obj.matrix_basis = rest
+    return stashed
+
+
+def _instance_colours(obj, spec, mesh_spec):
+    """Per-instance colours: kept beside the shared mesh (extras), or baked into a mesh copy (copy)."""
+    colours = spec["colors"]
+    space_name = mesh_spec.get("color_space", "linear")
+    if spec.get("instance_colors", "extras") == "copy":
+        obj.data = obj.data.copy()
+        obj.data.name = f"{mesh_spec['name']}.{spec['name']}"
+        _colour_layer(obj.data, colours, space_name)
+        return
+    obj["spindle_instance_colors"] = [max(0, min(255, round(c * 255))) for colour in colours for c in colour]
+    obj["spindle_instance_colors_space"] = space_name
+
+
+def build(scene, folder=".", collection_name=None):
+    """Build the scene in a new collection and return it. folder resolves relative texture paths."""
+    validate(scene)
+    space = Space(scene.get("units", {}))
+    collection = bpy.data.collections.new(collection_name or scene.get("name") or "spindle scene")
+    bpy.context.scene.collection.children.link(collection)
+    images = _textures(scene, folder)
+    materials = _materials(scene, images)
+    skeletons = scene.get("skeletons", [])
+    meshes = [_mesh(m, space, materials, skeletons) for m in scene.get("meshes", [])]
+    objects = []
+    for spec in scene.get("objects", []):
+        if spec.get("skeleton") is not None:
+            obj = _armature(spec["name"], skeletons[spec["skeleton"]], space, collection)
+            anims = [a for a in scene.get("animations", []) if a.get("skeleton") == spec["skeleton"]]
+            if anims:
+                _animate(obj, anims, space)
+        elif spec.get("camera") is not None:
+            cam = spec["camera"]
+            data = bpy.data.cameras.new(spec["name"])
+            data.type = "PERSP"
+            data.sensor_fit = "VERTICAL"
+            data.angle_y = cam["yfov"]
+            data.clip_start = cam.get("znear", 0.1) * space.scale
+            data.clip_end = cam.get("zfar", 1000.0) * space.scale
+            obj = bpy.data.objects.new(spec["name"], data)
+            collection.objects.link(obj)
+        else:
+            data = meshes[spec["mesh"]] if spec.get("mesh") is not None else None
+            obj = bpy.data.objects.new(spec["name"], data)
+            collection.objects.link(obj)
+            if data is not None and "skin" in scene["meshes"][spec["mesh"]]:
+                _skin(obj, scene["meshes"][spec["mesh"]], skeletons[scene["meshes"][spec["mesh"]]["skin"]["skeleton"]])
+        convert = space.camera_matrix if spec.get("camera") is not None else space.object_matrix
+        local = convert(spec.get("translation", (0, 0, 0)), spec.get("rotation", (1, 0, 0, 0)),
+                        spec.get("scale", (1, 1, 1)))
+        if spec.get("parent") is not None:
+            obj.parent = objects[spec["parent"]]
+        obj.matrix_basis = local
+        if spec.get("armature") is not None:
+            modifier = obj.modifiers.new("Armature", "ARMATURE")
+            modifier.object = objects[spec["armature"]]
+            if spec.get("parent") is None:
+                obj.parent = objects[spec["armature"]]
+        for key, value in spec.get("properties", {}).items():
+            obj[key] = value
+        if "colors" in spec:
+            _instance_colours(obj, spec, scene["meshes"][spec["mesh"]])
+        objects.append(obj)
+    for index, spec in enumerate(scene.get("objects", [])):
+        anims = [a for a in scene.get("animations", []) if a.get("object") == index]
+        if anims:
+            _animate_object(objects[index], spec, anims, space)
+    # Settle world matrices, so callers can read matrix_world straight away.
+    bpy.context.view_layer.update()
+    return collection

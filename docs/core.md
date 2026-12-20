@@ -1,0 +1,163 @@
+# The core
+
+`spindle/core/` is the game-agnostic part of the add-on. A per-title reader turns the player's own files into a
+**neutral scene**. The core builds that scene in Blender and exports glTF tuned for Godot 4.7. Nothing in the core
+knows a game format.
+
+| Module | What it does | Needs Blender |
+|---|---|---|
+| `schema.py` | The neutral scene format: its documentation and `validate()` | no |
+| `registry.py` | `Reader`, the `registry`, and `load_formats()`, which finds `formats/<title>/` packages | no |
+| `build.py` | `build(scene, folder)`: textures, materials, meshes, skins, skeletons, animations and instanced objects in a new collection | yes |
+| `export.py` | `export_gltf(path, collection)` with the Godot settings | yes |
+| `cli.py` | Headless commands for local builds and tests | yes |
+| `ui.py` | Preferences (game folder, export folder) and the File > Import / Export entries | yes |
+
+## Blender
+
+The repo's nix shell pins Blender through the same nixpkgs revision as godot-port-tools. That gives Blender 5.2.2 LTS:
+
+```sh
+nix develop ./nix            # blender and python3
+```
+
+The add-on declares Blender 4.2 or later, both in `bl_info` and in `blender_manifest.toml`. Only the pinned 5.2.2 is
+tested. The exporter skips any glTF option the running Blender lacks, and reports which ones it skipped.
+
+To install by hand, zip the `spindle` folder and install it from Blender's preferences, or symlink it into
+Blender's add-on folder.
+
+## Headless use (a port's local build)
+
+```sh
+blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- readers
+blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- scene SCENE.json OUT.glb [--blend OUT.blend]
+blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- read kz3.level INPUT OUT.glb [--option KEY=VALUE]
+```
+
+Exit codes:
+- 0: done;
+- 1: the build or export failed;
+- 2: bad arguments, an unknown reader, a missing input, or a scene that fails validation.
+
+## Adding a reader (formats/<title>/)
+
+A title's package defines `register_readers(registry)`, and the core imports it on start:
+
+```python
+# spindle/formats/demo/__init__.py
+from ...core.registry import Reader
+
+def read_level(path, options):
+    scene = {"schema": "spindle/scene", "version": 1, "name": "level",
+             "units": {"up": "Y", "scale": 1.0}, "meshes": [...], "objects": [...]}
+    return scene
+
+def register_readers(registry):
+    registry.add(Reader(id="demo.level", title="demo", label="Demo level",
+                        extensions=(".lvl",), read=read_level))
+```
+
+**Reader ids** look like `<title>.<name>`, in lower case.
+
+**A reader:**
+- reads only the file it's given;
+- never writes into the player's folder;
+- holds no keys;
+- returns a scene that passes `schema.validate()`.
+
+**Tests and fixtures.** Each title brings its own synthetic fixtures and tests. No game data goes in the repo.
+
+## The neutral scene
+
+The full format is in the docstring of `schema.py`. The main points:
+
+- **Units and axes.** `units.up` is `"Y"` or `"Z"`, and `units.scale` is metres per source unit. The core converts Y-up sources to Blender's Z-up, and glTF export converts back to Y-up.
+- **Indices.** Every reference is an index into a top-level list. Bone parents and object parents must come earlier in their lists, so the build is a single pass with no cycles.
+- **Instancing.** Objects that share a mesh index share one Blender mesh. The glTF file then holds the mesh once and has several nodes point at it, and Godot keeps that sharing.
+- **Skins and skeletons.**
+  - An object with `"skeleton"` becomes an armature.
+  - A skinned mesh object names its armature object in `"armature"`, and it's parented to that armature unless it has its own parent.
+  - Bone matrices are 4x4 rest matrices in armature space.
+  - Animation tracks hold pose values in each bone's own rest frame, which is what Blender and glTF store, so they need no axis change.
+- **Animations.** Each animation becomes its own action on an NLA track, and the exporter writes it as one glTF animation.
+- **Materials.**
+  - Each material is a Principled BSDF with an optional base-colour texture and normal texture.
+  - `alpha_mode` `CLIP` becomes a Greater Than node, which the exporter writes as `alphaMode: MASK` with the cutoff.
+  - `double_sided` turns back-face culling off.
+- **Properties.** An object's `properties` become custom properties, then glTF `extras`, which Godot keeps as node metadata.
+
+## Extensions for real formats
+
+These fields came from the first readers' needs. All are optional, and the defaults keep the behaviour described above. Where glTF has no field, the value goes to **extras**, which Godot keeps as metadata for the port's import step. The full syntax is in `schema.py`.
+
+| Field | What the core does | In the glTF |
+|---|---|---|
+| material `textures` | One image node per slot. `base_color`, `normal`, `emission` and `metallic_roughness` are connected; `occlusion` and `other` are recorded only. | A texture per connected slot with its UV set (`texCoord`), wrap and filter. All slots, raw `source` values included, in `extras.spindle_textures` |
+| slot `wrap_s`, `wrap_t` | `REPEAT`, `CLAMP` or `MIRROR`. Equal values use the image node's extension. Different values use the per-axis node chain the exporter recognises. | Sampler `wrapS` / `wrapT` |
+| slot `filter` | `NEAREST` sets the node to Closest | `magFilter` 9728 |
+| material `alpha_compare` | `GEQUAL` (the default) is glTF's own rule. `GREATER` raises the cutoff by 1/255, which is exact for 8-bit alpha. | `alphaCutoff`, and the request in `extras.spindle_alpha` |
+| material `depth_write`, `blend` | Kept as given, raw values included | `extras.spindle_depth_write`, `extras.spindle_blend` |
+| mesh `color_space` | `sRGB` colours are converted to linear | `COLOR_0` (linear) |
+| mesh `color_scale` | Kept | `extras.spindle_color_scale` on the mesh |
+| skin `normalize: false` | Raw weights (each 0 to 1) stay in the vertex groups | Normalised `WEIGHTS_0`, plus `extras.spindle_skin_weights: "raw"` on the mesh |
+| `properties` on meshes and materials | Custom properties, like objects' | Mesh and material `extras` |
+| object `colors` | Per-instance colours as RGBA8. `"extras"` (the default) keeps the mesh shared; `"copy"` gives the object its own mesh with the colours. | `"extras"`: the node's `extras.spindle_instance_colors` gives `file`, `offset` and `length` into `OUT.instance-colors.bin`, or `data` in base64 when exported inline. `"copy"`: a separate mesh with `COLOR_0` |
+| object `camera` | A perspective camera with a vertical field of view and clip range. Only its placement is converted (its own frame is -Z forward in both conventions). | A camera, only when exported with cameras |
+| animation `object` | Keys the object's whole transform, converted like its placement, on its own NLA track | An animation on that node |
+
+**Export options:**
+- `export_gltf(path, collection, instance_colors="sidecar" | "inline", export_cameras=False)`;
+- on the CLI, `--instance-colors sidecar|inline` and `--cameras`.
+
+Ports leave cameras out. Cinematic tools turn them on.
+
+**Provenance:** keep source offsets and ids that write-back needs in `properties`. They survive the build, a `.blend` save and reload, and export, and the round-trip test checks all three.
+
+## The Godot export settings
+
+`export.GODOT_DEFAULTS`, with the reason for each:
+- **GLB, Y-up:** glTF and Godot are both Y-up, and one file is simplest.
+- **No tangents:** Godot generates them on import.
+- **Armature modifiers not applied,** so skins stay skins.
+- **Animation mode ACTIONS, sampled:** each animation exports as its own glTF animation.
+- **Active colour attribute as COLOR_0:** vertex colours come through.
+- **Extras on:** custom properties become node metadata in Godot.
+- **No cameras or lights:** a port adds its own.
+
+To change any of them, pass keyword overrides to `export_gltf()`.
+
+## Tests
+
+```sh
+nix develop ./nix -c tests/run.sh       # the pure-Python tests, the core round trip, the tools test, the R&C readers' round trip
+nix flake check ./nix                   # the same except the R&C readers' round trip, in the Nix sandbox
+```
+
+`nix flake check` does not run `tests/blender_rc.py` (the R&C readers' Blender round trip); run it through
+`tests/run.sh`. Adding it to the flake checks is for the core's owners (`nix/`).
+
+**The scene.** `tests/fixture.py` writes a synthetic Y-up scene:
+- three instanced crates with a generated checker texture, plus red and cut-out materials;
+- a skinned column on a three-bone chain;
+- two animations.
+
+**The round trip.** `tests/blender_roundtrip.py`:
+- builds the scene and checks it, including:
+  - shared mesh data;
+  - per-face materials;
+  - the axis conversion;
+  - bones;
+  - skin groups;
+  - the NLA tracks;
+- exports the GLB, reads its JSON and checks it, including:
+  - instancing;
+  - the skin;
+  - the two animations;
+  - the materials, alpha mask and double-sided flag;
+  - extras;
+  - the Y-up translation;
+- re-imports the GLB;
+- registers and unregisters the add-on.
+
+It makes 89 checks in all, covering every extension above.

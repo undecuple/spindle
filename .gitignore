@@ -1,0 +1,6 @@
+__pycache__/
+*.blend1
+local/
+*.glb
+*.gltf
+*.bin

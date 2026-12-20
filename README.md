@@ -1,0 +1,174 @@
+<p align="center">
+  <img src="docs/assets/banner.png" alt="Spindle: your own game data in, editable scenes and Godot-ready glTF out" width="100%">
+</p>
+
+<p align="center">
+  <b>Read your own console game data. Edit it in Blender. Export it for Godot.</b><br>
+  <sub>GPL-3.0-or-later · Blender 4.2+ (tested on 5.2.2 LTS) · glTF 2.0 tuned for Godot 4.7 · early development</sub>
+</p>
+
+---
+
+Spindle is a Blender add-on and headless toolkit for the native Godot ports of console games. Per-title **readers**
+turn data from your own copy of a game into one documented, neutral scene format. The game-agnostic **core** builds
+that scene in Blender, where you can inspect and edit it. It then exports **glTF that Godot imports as is**: meshes,
+materials, skeletons, skins, animations and instanced placement.
+
+The same pipeline runs without a window. A port's local build calls it headless, on the player's machine, from the
+player's own files.
+
+## Highlights
+
+- **One neutral scene format.** Readers emit plain data: meshes, materials, skeletons, animations and objects. A validator names the exact place of any problem. The core never sees a game format, and readers never touch Blender.
+- **A Blender scene you can edit.** It builds into one collection:
+  - Y-up sources are converted to Blender's Z-up, with unit scaling;
+  - skinned meshes come with armatures and vertex groups;
+  - each animation gets its own action on an NLA track;
+  - materials are Principled BSDF, with textures, normal maps, alpha clip and double-sided faces;
+  - custom properties keep each object's source details for write-back.
+- **Instancing preserved.** Objects that share a mesh share one Blender mesh and one glTF mesh, so a level with thousands of repeated props stays small in Blender and in Godot.
+- **glTF tuned for Godot 4.7.**
+  - GLB, Y-up;
+  - skins kept as skins;
+  - one glTF animation per action;
+  - custom properties exported as extras, which Godot keeps as node metadata;
+  - no tangents, which Godot generates on import.
+  The same call works across Blender 4.2 to 5.x.
+- **Headless by design.** `readers`, `scene` and `read` commands for local builds and CI, with clear exit codes.
+- **Pinned and tested.** A Nix shell pins Blender. Every test uses synthetic data, so the suite runs anywhere, including in CI and inside the Nix build sandbox.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A["Your own game files"] --> B["Title reader<br/><code>spindle/formats/&lt;title&gt;/</code>"]
+    B --> C["Neutral scene<br/>(validated)"]
+    C --> D["Blender scene<br/>inspect · edit"]
+    D --> E["glTF 2.0 (.glb)<br/>tuned for Godot"]
+    E --> F["Godot port's<br/>local build"]
+```
+
+## Platforms
+
+| Console | Core | Readers |
+|---|---|---|
+| PlayStation 3 | ready | Ratchet & Clank (HD collection, Deadlocked HD and the later games); Killzone 3 in progress. See [docs/games.md](docs/games.md) |
+| PlayStation 2 | the same core applies | planned |
+| PlayStation | the same core applies | planned |
+
+The core is console-neutral: supporting a new console means adding readers, not changing the pipeline.
+
+## Requirements
+
+- Blender 4.2 or later. The pinned Nix shell provides Blender 5.2.2 LTS, the tested version.
+- Your own legally obtained copy of each game, already in a form the title's reader accepts. Spindle never decrypts anything and holds no keys.
+- Optionally, Nix with flakes, for the pinned toolchain: `nix develop ./nix`.
+
+## Install
+
+**As a Blender add-on:** zip the `spindle/` folder and install it in Blender (*Edit › Preferences › Add-ons › Install from Disk*). You can also link the folder into Blender's add-on directory while developing. Spindle adds:
+
+- *File › Import › Spindle scene (.json)*, and *Game file (Spindle readers)*;
+- *File › Export › glTF for Godot (.glb)*;
+- preferences for your game folder and default export folder.
+
+**For headless use,** nothing needs installing. Point Blender at the CLI script.
+
+## Quick start
+
+```sh
+nix develop ./nix          # pinned Blender and Python
+
+# List the installed readers
+blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- readers
+
+# Build a neutral scene file and export it for Godot
+blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- scene scene.json out.glb --blend out.blend
+
+# Read one of your own game files through a reader, then export it
+blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- read <title>.<reader> INPUT out.glb
+```
+
+Exit codes:
+- `0`: done;
+- `1`: the build or export failed;
+- `2`: bad arguments, an unknown reader, missing input, or a scene that fails validation.
+
+## Writing a reader
+
+A reader is a function from a file path to a neutral scene, registered by its title's package:
+
+```python
+# spindle/formats/demo/__init__.py
+from ...core.registry import Reader
+
+def read_level(path, options):
+    return {"schema": "spindle/scene", "version": 1, "units": {"up": "Y", "scale": 1.0},
+            "meshes": [...], "objects": [...]}
+
+def register_readers(registry):
+    registry.add(Reader(id="demo.level", title="demo", label="Demo level",
+                        extensions=(".lvl",), read=read_level))
+```
+
+Readers:
+- read only the file they're given;
+- never write next to it;
+- hold no keys;
+- bring their own synthetic test fixtures.
+
+The full scene format, the reader API and the export settings are in **[docs/core.md](docs/core.md)**.
+The Ratchet & Clank readers (`rc.level`, `rc.actor`, `rc.hd_actor`) are described in
+[docs/formats-rc.md](docs/formats-rc.md).
+
+## Development
+
+```sh
+nix develop ./nix -c tests/run.sh     # schema and registry tests, then a headless Blender round trip
+nix flake check ./nix                 # the same, inside the Nix build sandbox
+```
+
+`tests/run.sh` runs the unit tests, then three headless Blender suites:
+- the core round trip: builds a synthetic scene, exports it, checks the GLB, re-imports it, and installs and removes the add-on;
+- the shared tools;
+- the Ratchet & Clank readers on their synthetic fixtures.
+
+| Path | Contents |
+|---|---|
+| `spindle/core/` | Schema, reader registry, scene builder, Godot export, CLI, UI |
+| `spindle/formats/<title>/` | Per-title readers and their synthetic fixtures |
+| `tests/` | Synthetic fixtures, unit tests, the Blender round trip |
+| `docs/` | Core documentation and the art sources (`docs/assets/make_art.py`) |
+| `nix/` | The pinned toolchain |
+
+## Ground rules
+
+- **No game data in this repository,** ever: no extracted assets, captures, keys or real file hashes. Tests are synthetic.
+- **Your own copy only.** Spindle reads files you supply from games you own. It does not decrypt, download or distribute game content.
+- **It's a tool, not a runtime.** The Godot ports ship native code plus Godot. Spindle prepares and edits their data during development and in the player's local build.
+
+## Status
+
+**Spindle is in early development.** The PS3 core is ready; readers per game are listed in [docs/games.md](docs/games.md).
+
+**The core:**
+- the scene format, registry, Blender build, Godot export, CLI and add-on shell;
+- texture slots with per-axis wrap, alpha compare, blend and depth state;
+- vertex-colour spaces, raw skin weights and per-instance colours;
+- cameras and object animation;
+- shared helpers for winding, placement, read-back checks, control groups and batch runs.
+
+**Readers:** Ratchet & Clank levels, models, textures and materials (`rc.level`, `rc.hd_actor`, `rc.actor`). Killzone 3 is in progress.
+
+**Contributing:** see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE). Outside projects Spindle uses or ports from are credited in [CREDITS.md](CREDITS.md).
+
+---
+
+<sub>PlayStation is a registered trademark of Sony Interactive Entertainment Inc. Blender is a registered trademark of
+the Blender Foundation. Godot is a trademark of the Godot Foundation. Game titles are trademarks of their respective
+owners. Spindle is an independent project, not affiliated with or endorsed by any of them, and it contains no
+material from them.</sub>

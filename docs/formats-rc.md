@@ -1,0 +1,328 @@
+# Ratchet & Clank readers (`formats/rc/`)
+
+The R&C readers turn data from the player's own copy of a game into the core's neutral scene
+([core.md](core.md), `core/schema.py`). They import no `bpy`: Blender building and glTF export are the core's job.
+
+**Credit.** The readers are adapted from rc-blender (commit `7854bda`), the R&C Blender tool by the same author.
+rc-blender's README cites
+[Replanetizer's model fields](https://github.com/RatchetModding/Replanetizer/tree/2fbcaf62cfd608ae09d5d43bf31613bfc6a53688/LibReplanetizer/Models)
+as format evidence for the HD layouts; that link is the only use of it here, and no Replanetizer code is copied. Field meanings
+were also checked against independent RC1 format notes and a review of them (the corrections are applied).
+
+## Readers
+
+| Id | Input | Options |
+|---|---|---|
+| `rc.level` | HD (`rc1`, `rc2`, `rc3`, `dlhd`): `PS3arc.psarc` or an extracted `levelN` folder. Later (`tods`, `qfb`, `acit`, `a4o`, `ffa`, `nexus`): a level's `level_cached.psarc` | `game` (required), `level` (HD only; default: the lowest in the source), `texture_dir` |
+| `rc.actor` | Later profiles: a level's `level_cached.psarc` | `game` (required), `actors` (`cinematic`, the default, or `all`), `id`, `texture_dir` |
+| `rc.hd_actor` | HD profiles: `PS3arc.psarc` or an extracted `levelN` folder | `game` (required), `level`, `pack` (`engine`, the default, `mobyloadN` or `gameplay_mission_classes[N]`), `id`, `texture_dir` |
+
+`game` is one of the ten profiles: `rc1`, `rc2`, `rc3`, `dlhd` (the HD collection layout) and `tods`, `qfb`, `acit`,
+`a4o`, `ffa`, `nexus` (the later IGHW layout). Options arrive as strings, as from `--option KEY=VALUE`.
+
+**Texture folder.** Decoded textures go to `texture_dir`, or to a new temporary folder when it is not given; they are
+never packed and never written into the player's folder. A `texture_dir` that is the input's folder, inside it or one
+of its ancestors is refused (ValueError). For an extracted HD `levelN` folder the guarded folder is the one holding
+the `levelN` folders, so a sibling of the level is refused too. Every file name starts with a source tag,
+`<game>_level<NN>_` (HD) or `<game>_<level folder name>_` (later profiles), so several levels can share one folder; a
+file that already exists with other bytes (another copy of the same level) is a ValueError, never overwritten.
+
+**Malformed input.** A read past the end of a source (`struct.error`), an index outside a table (`IndexError`) or a
+missing lookup (`KeyError`) is reported as a ValueError naming the error, and a missing IGHW section a reader needs is a
+ValueError naming the section. In `rc.actor` and `rc.hd_actor` the same errors in one model skip that model and record
+the reason as `actor.<name>.skipped` (prefixed `unreadable:` for the first three); the other models still read.
+
+```sh
+blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \
+    read rc.level /path/to/your/rc1/PS3arc.psarc out.glb --option game=rc1 --option level=0 --option texture_dir=/tmp/rc1-tex
+```
+
+### `rc.level`, HD profiles
+
+- **Units and axes:** `units.up` is `"Z"` and `units.scale` 1.0 (the HD data is Z-up; rc-blender applied no axis change).
+- **Terrain:** one mesh and one object per terrain chunk of the engine (`Terrain_NNNN`) and of each `chunkN` file
+  (`Terrain_N_NNNN`, N ≥ 1; `chunk0` repeats the engine's terrain and is skipped, as in rc-blender). Positions, normals,
+  UVs and colours come from the chunk's buffer slot; indices are rebased by the chunk's first vertex.
+- **Ties and Shrubs:** one mesh per placed model (`Tie_NNNN`, `Shrub_NNNN` by model id) and one object per instance
+  (`Tie_NNNN_IIIII`), sharing the mesh. Models with no instance are listed in the root's `rc_unplaced_tie_models` /
+  `rc_unplaced_shrub_models`; an instance whose model is missing is an error.
+- **Instance matrices:** the 112-byte instance holds four row vectors (p' = p·R + R3). The reader transposes them to
+  the schema's column form and drops the w lanes from the transform; the object gets translation, rotation and scale
+  (`rc_matrix_not_trs: true` when the 3x3 has shear). The full 16 floats stay in `source_matrix` and the 64 bytes in
+  `source_matrix_hex`: a Shrub's +0x3C is a u32 (vertex count << 16 | alpha, also kept as `rc_shrub_word_3c`), and
+  a NaN bit pattern there would not survive the float text.
+- **Materials:** one per (texture id, draw kind, batch flags byte). Names: `Texture_NNNN_<Kind>_<flags hex>`, or
+  `Special_<signed id>_<Kind>_<flags>` for ids ≥ 0x80000000 (no texture; RC1's PPU treats batch +0 as a texture state
+  record pointer, so "special" is rc-blender's reading only). A textured material has one texture slot, `base_color`
+  named `diffuse`: the DXT1/3/5 texture as a DDS, with `wrap_s` from batch flags bits 0-1 and `wrap_t` from bits 2-3.
+  GCM code 1 → `REPEAT`, 2 → `MIRROR`, 3 → `CLAMP`; code 0 is no GCM wrap value; ASSUMPTION: it is read as `CLAMP`
+  (unverified against RSX; a reference capture settles it). The raw codes are the slot's `source` (`{"wrap_s": 0, "wrap_t": 1}` for flags 0x04), and the
+  whole byte is the material's `batch_flags`. Alpha: Ties `CLIP` (RC1 alpha test GEQUAL 0xFF), Shrubs `CLIP` (GEQUAL
+  0xBE), terrain opaque. The material states the game's test: `alpha_compare` `GEQUAL` with `alpha_cutoff` = ref/255
+  (1.0 for Ties, 190/255 for Shrubs; the byte is `round(alpha_cutoff * 255)`). glTF and Godot keep alpha >= cutoff, so
+  the export keeps exactly the texels the game keeps. The core's Blender preview is 1 - (alpha < cutoff), so Blender
+  keeps the same texels (every Tie texel, at 1.0); `tests/blender_rc.py` checks alpha at the reference is kept and one
+  8-bit step below is dropped. ASSUMPTION: the RC1 alpha references hold for rc2, rc3 and dlhd. Not represented: RC1 draws Ties a second
+  time (`func_0055AF80`) for the translucent remainder with blending (ASSUMPTION from the PPU notes), so partly
+  transparent Tie texels are dropped by the single CLIP material. `depth_write` is the texture entry's byte +0x20 ==
+  0xFF (RC1 PPU: depth write on), on every material of that texture; special ids have no entry and no `depth_write`.
+- **Textures:** DXT data is copied unchanged into `<texture_dir>/<game>_level<NN>_Texture_NNNN.dds`. A texture whose format byte is not
+  134/135/136 is not written; its material has no texture and the root records `texture.<name>.unsupported_format`.
+
+### `rc.level`, later profiles
+
+- **Input:** `level_cached.psarc`. When the companion `level_textures.psarc` (tods, qfb) or `level_uncached.psarc`
+  (the other four) sits beside it, the larger mips are read from it (read-only); the root records `rc_companion`.
+- **Units and axes:** `units.up` is `"Y"`; `units.scale` is 0.9144 for tods and qfb (yards) and 1.0 for the others.
+  rc-blender multiplied positions by that factor and rotated the scene to Z-up; here both are left to the core.
+- **Ties:** one mesh per Tie model (`Tie_<uid hex>`, its parts concatenated with one material per part) and one object
+  per placement (`Tie_<zone>_<index>`) sharing it. Vertex positions are int16 x the Tie's scale. Matrices as in HD.
+- **Terrain:** one mesh and object per terrain row (`Terrain_<zone>_<index>`), vertex positions int16 / 256, the
+  object at the row's position / 256.
+- **BakedLight:** the vertex's fourth int16 as `min(1, |l| / 16384)`, written as grey vertex colours (linear).
+  rc-blender kept it in a float attribute named BakedLight (TODO(schema): mesh attributes).
+- **Materials:** one per shader record (`Shader_<uid as 8 hex digits>`). Each decoded binding becomes a texture slot
+  named after its role (`Diffuse`, `Normal`, `Packed`, `Detail`, `Effect A`, `Effect B`) with `source` `{"slot": i,
+  "texture_key": hex}`. `Diffuse` is the `base_color` slot (sRGB). The others are Non-Color textures in `other` slots:
+  recorded (the core keeps them in the material's `spindle_textures` extras), not connected. No wrap is known for
+  these profiles, so slots keep the default `REPEAT`, as rc-blender's image nodes did. Render mode 1, 3 and 6 →
+  `BLEND`; 4 and 5 → `CLIP` at 0.5; 2 (additive) → `BLEND` with `blend` `ADD` (`src` `SRC_ALPHA`, `dst` `ONE`,
+  `equation` `ADD`: colour times alpha added over what is behind). The `BLEND` modes carry `blend` `ALPHA`; both keep
+  the byte as `blend.raw.render_mode`. These are rc-blender's readings of the mode byte. No depth write is known for
+  these profiles. A shader id with no record gets a plain placeholder material and `missing_shader` (rc-blender
+  stopped with an error).
+- **Normal maps** are not connected (no `normal` slot): their channels are not a standard tangent map. The `Normal`
+  slot's `source` records `normal_encoding` (x from alpha for DXT5 or red for the two-channel format, y = 1 - green, z
+  rebuilt) when rc-blender would have decoded one (flags bit 3, format 8 or 11). Packed gloss (flags bit 2, six-slot
+  layout) is recorded in the `Packed` slot's `source` as `roughness_from = "1 - packed red"`.
+- **Textures:** DXT (formats 6, 7, 8) as DDS; swizzled ARGB8, RGB565, ARGB4444 and two-channel 8-bit (5, 4, 3, 11)
+  unswizzled to PNG. Named `T_<id as 8 hex digits>_color` or `_data` (files prefixed with the source tag).
+
+### `rc.actor`, later profiles
+
+- **Which models:** by default the Moby models the level's cinematics name (their 0x17400 actor rows), as rc-blender
+  did with `--rigs`; `actors=all` reads every model in `mobys.dat` (asset-lookup profiles) or every 0xD100 row (tods,
+  qfb); `id` reads one (`0x...` uid, or the row index for tods and qfb) and does not parse the cinematics. A model
+  that does not decode is skipped and recorded as `actor.<uid>.skipped` (with the reason) or `actor.<uid>.missing`; no
+  model at all is an error. `<uid>` is the uid in hex, or the row index in decimal for tods and qfb (in names and
+  `source_actor_id` alike).
+- **Skeleton:** one bone per joint (`Joint_NNN`), rest matrix = the stored 64-byte matrix transposed to column form.
+  Parent -1 or itself = root. When a parent comes after its child, bones are reordered parents-first (names keep the
+  source index; skin joints follow). Each actor is an armature object `Actor_<uid>` and a skinned mesh object
+  `Actor_<uid>_Skin`.
+- **Mesh:** the primitives of the default segments (mask at header +152, or +112 for tods/qfb). Positions int16 x the
+  model's scale; UVs half floats, v flipped. Weighted vertices (28 bytes): four palette slots and four byte weights
+  summing to 255; rigid vertices (20 bytes): bone = palette[|tag| / 3] for tag = 3k + 1.
+- **Weights** are stored as byte/255, without rc-blender's renormalisation, with skin `normalize: false`: Blender keeps
+  them raw; glTF export normalises `WEIGHTS_0` and flags the mesh `spindle_skin_weights: "raw"` in its extras.
+- **Materials** as for `rc.level` (shader records).
+- **Not ported:** the cinematic root motion and joint tracks (`actor_builder`, `poses.py`). They need the cinematic
+  clips (cameras, shots, object tracks). The schema now has cameras and object animation for them; porting the clips is
+  open reader work.
+
+### `rc.hd_actor`, HD profiles
+
+- **Which models:** `pack=engine` reads the models resident in the engine (the table at header +0: count, then id and
+  offset pairs); `pack=mobyloadN` a Moby load pack (rows: offset, uid, texture flag; textures inside the pack);
+  `pack=gameplay_mission_classes[N]` a mission pack (rows: uid, offset; textures in the `.vram` beside it; one uid
+  can appear once per bone count, so names carry `_b<bones>`). `id` keeps one model.
+- **Decoding** follows rc-blender's `actor_model`: header (mesh, bone count at +8 or +9, binds, hierarchy, scale);
+  binds are 64 bytes (rc1, rc2, rc3; 3x3 stored by columns) or 48 bytes (dlhd; three rows), translation x scale/1024,
+  parent = hierarchy u16 at +14 / 64 (dlhd: byte +15 & 127); the rest matrix is the inverted bind. The raw binds and
+  hierarchy records are kept on the armature object (`rc_bind_matrices`, `rc_hierarchy_records`). Vertices are 40
+  bytes: position (x scale), normal, UV, four byte weights and four bone indices. A model outside this layout is
+  skipped and `actor.<name>.skipped` records why.
+- **Skin:** weights byte/255 as stored, zero weights dropped, skin `normalize: false` (as for `rc.actor`); no
+  renormalisation and no `w0 = 0` fix-up (the RC1 SkinLightMoby job reads `w0 = 0` as 255 for vertices after the
+  first; vertex 0 keeps 0). A vertex with no weight has no joints. The vertices the fix-up would change (index ≥ 1,
+  first weight byte 0) are listed per mesh in the mesh's `w0_zero_vertices` (`TODO(schema): skin fix-up`), so a
+  consumer can apply the job's rule.
+- **Rigid models** (no bones, every vertex fully on bone 0) become a plain mesh object with `rigid_actor: true`.
+- **Materials:** as in `rc.level` HD, draw kind `Moby`, alpha `BLEND` with `blend` `ALPHA`, `src` `SRC_ALPHA`, `dst`
+  `ONE_MINUS_SRC_ALPHA` (the RC1 moby emitter's blend function; no raw GCM values are recorded). Pack textures are
+  named with the pack prefix and get the same `texture.*` properties as engine textures (ASSUMPTION: pack entries use
+  the engine's 36-byte layout, depth-write byte included, which gives the materials' `depth_write`). A texture a pack
+  cannot supply uses the placeholder id -1, as in rc-blender, and records `actor.<name>.missing_texture`.
+- **UV-less group:** `TODO(uvless group)`. The RC1 notes show vertices past the 40-byte group as 32-byte records
+  (position, normal, weights at +24, bones at +28, no UV; sphere-mapped), counted by mesh +0x1A. rc-blender does not
+  read them, so this port does not either: mesh +0x1A and +0x1C are recorded per mesh, and a model whose indices reach
+  that group is skipped with that reason.
+- **Not ported:** `Packs.resolve` (choosing a mission pack for a cinematic cast), `dl_frame` and `pose_samples` (HD
+  cinematic joint frames). They belong with the cinematic clips.
+
+## Properties written
+
+Values the schema has no field for are kept raw in the properties of what they belong to: a **mesh's** and a
+**material's** own `properties` (the core makes them custom properties, then glTF mesh and material `extras`), and an
+**object's**. Level-wide and texture values go on the **root object** (the first object, an empty named after the
+level; every placed object is its child), because the schema's textures have no properties. A mesh with no schema faces
+(every triangle degenerate) has no properties of its own: its values go on the root as `mesh.<mesh>.<key>`, with
+`mesh.<mesh>.no_faces`.
+
+| Where | Key | Value |
+|---|---|---|
+| root | `rc_reader`, `rc_game`, `rc_level` | reader id, profile, level number |
+| root | `engine_sha256` | SHA-256 of the engine blob read (for write-back checks) |
+| root | `rc_uv_convention`, `rc_winding`, `rc_vertex_colors` | the conventions below, as text |
+| root | `rc_texture_dir` | where decoded textures went |
+| root | `rc_count_<group>` | objects per group (`tie`, `shrub`, `terrain`, `terrain_N`) |
+| mesh | `source` | blob, record, vertex/UV/colour/index/batch offsets, stride, first, count: write-back provenance |
+| mesh | `degenerate` | `a b c material b<batch>@<index position>;...` for triangles with a repeated vertex |
+| root | `mesh.<mesh>.no_faces`, `mesh.<mesh>.source`, `mesh.<mesh>.degenerate` | a mesh with no schema faces: true, and its values |
+| placed objects | `rc_no_faces` | the object's model has no schema faces: kept as an empty with its transform and source values |
+| material | `texture_id`, `special`, `draw_kind` | source texture id (signed when special), Tie/Shrub/Terrain/Moby |
+| material | `batch_flags` | raw flags byte; bits 0-1 wrap S, 2-3 wrap T (GCM 1 WRAP, 2 MIRROR, 3 CLAMP), also the slot's wrap |
+| texture slot `source` | `wrap_s`, `wrap_t` | the raw 2-bit wrap codes of the batch flags (0 is read as `CLAMP`) |
+| root | `texture.<tex>.source` | `engine` or the Moby pack holding the entry, and the entry's offset |
+| root | `texture.<tex>.entry` | the 36-byte texture table entry, hex (engine and Moby pack textures alike) |
+| root | `texture.<tex>.format` | format byte (134-136 DXT1/3/5) |
+| root | `texture.<tex>.unsupported_format` | format byte of a texture not decoded |
+| Tie/Shrub object | `rc_group`, `source_index`, `model_id`, `source_offset` | group, instance index, model id, instance offset in the blob |
+| Tie/Shrub object | `source_matrix` | the 16 source floats (w lanes included), exact for non-NaN values |
+| Tie/Shrub object | `source_matrix_hex` | the 64 matrix bytes as stored, as hex |
+| Shrub object | `rc_shrub_word_3c` | instance +0x3C as a u32 (vertex count << 16 \| alpha) |
+| Tie/Shrub object | `source_instance_tail` | instance bytes +0x40..+0x6F, hex (ambient, light selectors, model id, runtime fields) |
+| Terrain object | `rc_group`, `source_index`, `model_id` | group (`Terrain` or `Terrain_N`), chunk index |
+| later root | `placement_sha256`, `meters_per_unit`, `source_axes`, `rc_companion` | digest of main.dat/zones.dat, units, axes, companion archive name |
+| later material | `shader_id`, `render_mode`, `shader_flags`, `program_id` | shader uid, raw mode and flags bytes, six-slot program id |
+| later material | `source_shader_record` | the 128-byte shader record, hex |
+| later material | `texture_id`, `normal_id`, ... `effect_b_id` | texture key per slot (hex) or `none` |
+| later texture slot `source` | `slot`, `texture_key` | binding index (0 Diffuse to 5 Effect B), texture key (hex) |
+| later texture slot `source` | `normal_encoding` (Normal), `roughness_from` (Packed) | see above |
+| later material | `missing_*`, `unsupported_*` | slot with no local texture, or a format not decoded |
+| later root | `texture.<tex>.format`, `.streamed_mip` | source format code; whether the companion's larger mip was used |
+| later Tie object | `rc_group`, `zone_id`, `source_index`, `model_id`, `source_offset`, `source_matrix`, `source_matrix_hex` | zone uid (hex), placement index, Tie uid (hex), row offset in the zone, 16 floats, the 64 bytes as hex |
+| later Terrain object | `rc_group`, `zone_id`, `source_index`, `source_offset` | zone, row index, row offset |
+| actor root | `rc_skin_weights`, `actor.<uid>.skipped`, `actor.<uid>.missing`, `rc_count_actor` | weight convention, models not read and why |
+| actor armature | `source_actor_id`, `source_offset`, `rc_skeleton_offset` | uid (16 hex digits) or row, model and skeleton offsets |
+| actor armature | `rc_bone_flags`, `rc_bind_matrices` | per bone flags (bit 0: no scale inheritance), all bind matrices as stored |
+| HD actor root | `rc_pack`, `source_sha256`, `actor.<name>.skipped`, `actor.<name>.missing_texture` | pack read, its digest, models not read, textures not supplied |
+| HD actor mesh | `uvless_vertices`, `constant_colour_start` | mesh +0x1A and +0x1C, raw |
+| HD actor mesh | `w0_zero_vertices` | vertex indices (≥ 1) whose first weight byte is 0: the job reads it as 255 |
+| HD actor objects | `rc_group` (`Moby`), `source_offset`, `rc_scale`, `rigid_actor` | model offset in the blob, header scale |
+| HD actor armature | `rc_bind_matrices`, `rc_hierarchy_records` | per bone in source order: bind floats as stored (16, or 12 for dlhd) and the 16-byte hierarchy record as hex (parent u16 at +14, or dlhd's byte +15 with bit 7) |
+
+Lists are written as space-separated text (`%.9g`, exact for 32-bit floats) because properties hold no lists.
+
+## What the schema extensions replaced, and what is still raw
+
+Spindle's schema extensions for real formats ([core.md](core.md), "Extensions for real formats") replaced these
+earlier stand-ins:
+- wrap modes: texture slots with `wrap_s` / `wrap_t` (HD batch flags; code 0 read as `CLAMP`, raw codes in `source`);
+- alpha compare: `alpha_compare` `GEQUAL` with `alpha_cutoff` ref/255;
+- depth write: material `depth_write`;
+- blend function: material `blend` (Moby `ALPHA`, later-profile `ADD`, raw render mode kept);
+- vertex colour space and scale: mesh `color_space` `"linear"` and the HD terrain's `color_scale` 2.0;
+- mesh and material properties: the meshes' and materials' own `properties`;
+- raw skin weights: skin `normalize: false`.
+
+No reader emits per-instance colours: the HD instance's ambient and light-selector bytes stay raw in
+`source_instance_tail`, not decoded. Each of these is still kept raw, waiting for a schema field or reader work:
+
+- `TODO(schema): object matrix` — instance matrices are decomposed to TRS; shear is flagged and the source matrix kept.
+- `TODO(schema): degenerate faces` — the schema requires distinct face vertices.
+- `TODO(schema): texture properties` — the schema's textures have no properties, so `texture.*` keys live on the root
+  object.
+- `TODO(schema): normal map encoding` — the `Normal` slot's `source.normal_encoding`; slots have no encoding field, so
+  the map is recorded as an `other` slot and not connected.
+- `TODO(schema): roughness texture` — the `Packed` slot's `source.roughness_from` (red is gloss; the schema's
+  `metallic_roughness` role reads roughness from green).
+- `TODO(schema): mesh attributes` — BakedLight rides in the vertex colours.
+- `TODO(schema): bone inherit-scale` — `rc_bone_flags` bit 0.
+- `TODO(schema): skin fix-up` — mesh `w0_zero_vertices` (HD Mobys: first weight byte 0 read as 255 after vertex 0).
+- `TODO(uvless group)` — not a schema field: reading the HD Moby 32-byte UV-less vertex group (see `rc.hd_actor`).
+- Cinematic clips (camera, shots, timed object tracks, actor root motion) and joint tracks: no longer a schema TODO
+  (the schema has cameras and object animation); porting them is reader work.
+
+## Fidelity choices (route B importer)
+
+- **No triangle is dropped.** rc-blender skipped degenerate triangles and de-duplicated triangles across a model's
+  batches (so one repeated under a second material was lost). Here every batch keeps its triangles, repeats included;
+  degenerate ones go to the mesh's `degenerate` property with their batch and index position. A model whose triangles
+  are all degenerate has no schema mesh (`mesh.<mesh>.no_faces` on the root), but every placement of it stays as an
+  empty object with its transform, `source_matrix`, offsets and ids (`rc_no_faces: true`), in the HD and the later
+  profiles alike.
+- **No re-winding.** rc-blender's `winding.orient()` flipped HD triangles to agree with the vertex normals. Faces here
+  keep the source order; winding repair belongs to the core, opt-in.
+- **UV v flip** to the schema's v-up: `v = 1 - v_source`, recorded in `rc_uv_convention`. Out-of-range UVs are kept.
+- **Vertex colours** are byte/255, not decoded as sRGB (rc-blender wrote them through `color_srgb`, so Blender
+  linearised them), with the mesh's `color_space` `"linear"`. The game reads HD terrain bytes linearly with 128 as
+  about 1.0: that x2 is the terrain mesh's `color_scale` 2.0 (the core puts it in the mesh extras), not applied to the
+  colours. ASSUMPTION: x2 of byte/255 (128 → 1.004); byte/128 would differ by 0.4 %. BakedLight greys (later profiles)
+  have no known scale.
+- **Source units:** positions and matrices keep source values; `units.scale` holds metres per unit.
+- **Alpha** follows the RC1 PPU's alpha test per draw kind (above) rather than rc-blender's dithered alpha link.
+- **Textures:** written to `texture_dir` (or a new temporary folder), never into the player's folder, never packed.
+  rc-blender stopped at an unknown texture format; here the material is kept untextured and the format recorded.
+- **Normals** are the source normals, unnormalised.
+
+## Local checks (opt-in, the player's own copy)
+
+`spindle/formats/rc/local_checks/` replaces rc-blender's `verify_*.py` scripts, which checked exported
+.blend files against the source. These check the neutral scene before Blender, with plain Python. Each needs an
+explicit path to the player's own file and a texture folder outside (and not above) that file's folder; nothing
+searches for game files, and neither `tests/run.sh` nor CI imports or runs them (unittest only discovers `tests/`).
+
+```sh
+python3 -m spindle.formats.rc.local_checks.check_level --game rc1 --level 0 /path/to/your/PS3arc.psarc /tmp/rc-check
+python3 -m spindle.formats.rc.local_checks.check_actors --game a4o /path/to/your/level_cached.psarc /tmp/rc-check --option actors=all
+```
+
+- `check_level`: validates the scene; re-reads every placement's 64 matrix bytes and model id from the source at
+  `source_offset` and compares the bytes with `source_matrix_hex` and the non-NaN floats with `source_matrix`;
+  compares object translations with the matrices (scaled check, as rc-blender's verify.py did after its unit change);
+  checks face and material indices and the texture files; for later profiles compares `placement_sha256`. Prints
+  counts only. Exit 1 on any mismatch.
+- `check_actors`: validates the scene and prints models read and skipped (with reasons), bones, and how many vertices
+  have raw weight sums other than 1 or no weights. Exit 1 when no model was read.
+
+Not ported: the write-back checks (verify_placements, verify_terrain, verify_winding: write-back is not part of these
+readers), the cinematic checks (verify_cinematics, verify_poses, verify_face, verify_nexus_face, verify_sidebar,
+verify_deadlocked: the clips and rigs they check are not ported yet).
+
+## Tests and fixtures
+
+`tests/test_rc_*.py` run under `tests/run.sh` with the other pure-Python tests. Every input is built in code by the
+small writers in `tests/rc_fixtures.py` (`struct` and `zlib`/`lzma`): a blob allocator, a PSARC writer and an IGHW
+writer. No binary blob is copied from anywhere.
+
+- `test_rc_hd_level.py`: an rc1 and a dlhd engine with a Tie model (two instances, one scaled with w lanes 0.5), an
+  unplaced model, a Shrub, a terrain chunk on buffer slot 1 and three textures, read from an extracted folder and from
+  zlib and lzma PSARCs, plus a variant whose Shrub is all degenerate (its placement kept as an empty). Checks faces
+  (repeat kept, degenerate set aside), UV flip, matrices and w lanes, materials, wrap slots (and code 0 read as
+  `CLAMP`), depth write from the texture entries, DDS sizes and that textures land in `texture_dir`. Must-fail
+  controls: little-endian fields, Tie batches in the 16-byte Shrub stride, a truncated engine, an unknown profile, a
+  bad PSARC magic, a short PSARC block, DXT format 137, a texture extent past the data, a texture folder in, inside or
+  above the input (or beside an extracted level), a second copy of a level with other pixels into a shared texture
+  folder. Two levels share one texture folder without clashing.
+- `test_rc_later_level.py`: a qfb `main.dat` + `vertices.dat` + `textures.dat` cache (yard units, shaders keyed by
+  row, a Tie with a repeated and a degenerate triangle, two placements, a terrain row), an all-degenerate a4o variant
+  (placements kept as empties), and an a4o/acit asset-lookup cache (zones, ties, shaders with six-slot bindings,
+  DXT1/DXT5/ARGB textures; the acit shader selector at +33). Must-fail controls: a bad IGHW magic, a little-endian
+  resource version, a section past the resource end, 20-byte vertices read at the 24-byte terrain stride, a cache
+  without `vertices.dat`.
+- `test_rc_actors.py`: an a4o cache with one cinematic, one shader and one Moby: three bones with a parent listed
+  after its child, a weighted and a rigid primitive in segment 0 and an invalid primitive in masked-off segment 1.
+  Checks bone order and matrices, joints through the palettes, raw weights, the degenerate triangle and materials.
+  Must-fail controls: weights summing to 254, rigid tags not 3k + 1, a byte-swapped tag, an unknown id, an HD profile.
+- `test_rc_hd_actors.py`: resident models in an rc1 and a dlhd engine (a three-bone chain with a degenerate triangle,
+  a special texture id, a vertex with no weight and one whose weights sum to 100 with a first weight of 0, checked as
+  raw byte/255 and listed in `w0_zero_vertices`; a rigid model; a model weighting a bone past the count), a
+  `mobyload2` pack and a mission pack with its `.vram`, and the UV-less group TODO. Must-fail controls: 64-byte binds
+  read in the dlhd layout, an unknown pack, a truncated model table.
+- `blender_rc.py` (run by `tests/run.sh` after the core round trip and the tools test, inside `nix develop ./nix`):
+  builds four of those synthetic scenes in Blender with the core and exports them as GLB. Checks Tie instancing,
+  positions after the axis and unit conversion (qfb yards to metres, back to Y-up in glTF), DDS and PNG textures
+  loading, the `MASK` export of Tie and Shrub materials with `GEQUAL` and cutoff ref/255, the samplers' wrap (Tie
+  `MIRROR`, Shrub `CLAMP`) and the raw wrap codes in the material extras, mesh and material properties as custom
+  properties and extras, depth write and the Moby blend in the material extras, terrain colours kept linear with
+  `color_scale` 2.0 in the mesh extras, the actor armatures, bone parents and vertex groups, and the rigid HD model.
+  It prints `note:` lines where the core differs from the readers' fidelity choices; at present the core's
+  `mesh.validate()` removes the repeated Tie triangle that the reader keeps. The Blender preview keeps texels at the
+  alpha reference, as the game and the export do (checked, not a note). Raw skin weights are checked kept in Blender (HD actor vertex
+  1: 100/255) and flagged raw in the mesh extras.
+
+```sh
+python3 -I -W error::ResourceWarning -m unittest discover -s tests   # pure Python, no Blender
+nix develop ./nix -c tests/run.sh                                     # plus the core, tools and R&C Blender tests
+```

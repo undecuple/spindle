@@ -1,0 +1,14 @@
+schema_version = "1.0.0"
+
+id = "spindle"
+version = "0.1.0"
+name = "Spindle"
+tagline = "Read your own console game data and export Godot-ready glTF"
+maintainer = "Spindle contributors"
+type = "add-on"
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+tags = ["Import-Export"]
+
+[permissions]
+files = "Read the game files you choose, write the exports you ask for"
