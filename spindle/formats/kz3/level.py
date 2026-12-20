@@ -171,6 +171,9 @@ class Level:
         if depth > MAX_DEPTH:
             raise FormatError("mesh resources nest too deeply (a reference cycle?)")
         while resource is not None and resource.cls == "LodMeshResource":
+            depth += 1  # each LOD hop counts, so a LOD that names itself stops instead of looping
+            if depth > MAX_DEPTH:
+                raise FormatError("mesh resources nest too deeply (a reference cycle?)")
             parts = resource.get("Meshes") or []
             if not parts:
                 self.count("LOD meshes without levels")

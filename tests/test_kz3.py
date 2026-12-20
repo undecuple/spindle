@@ -320,6 +320,41 @@ class BoundsTest(Kz3Case):
         self.assertIsNotNone(quad)
 
 
+
+class GuardTest(Kz3Case):
+    """Guards inside the level builder, planted on the decoded objects (review of host2/spindle-kz3-1220)."""
+
+    def level(self):
+        from spindle.formats.kz3 import level
+        with open(self.core, "rb") as f:
+            core = rttibin.decode(f.read(), rttibin.Schema(self.rtti))
+
+        def stream():
+            with open(os.path.join(self.data, "level.corestream"), "rb") as f:
+                return f.read()
+        return core, level.Level([level.LoadedFile("f0", "level.core", core, stream)])
+
+    def test_indices_past_the_vertex_array(self):
+        core, lvl = self.level()
+        prim = next(o for o in core.objects if o.cls == "RenderingPrimitiveResource" and o["EndIndex"] == 9)
+        prim.values["IndexOffset"] = 2  # the quad's last index (3) now names vertex 5 of 0..4
+        with self.assertRaisesRegex(rttibin.FormatError, "reach past the vertex array"):
+            quiet(lvl.build, "x")
+
+    def test_index_range(self):
+        core, lvl = self.level()
+        prim = next(o for o in core.objects if o.cls == "RenderingPrimitiveResource" and o["EndIndex"] == 9)
+        prim.values["EndIndex"] = 8
+        with self.assertRaisesRegex(rttibin.FormatError, "index range"):
+            quiet(lvl.build, "x")
+
+    def test_lod_cycle(self):
+        core, lvl = self.level()
+        lod = next(o for o in core.objects if o.cls == "LodMeshResource")
+        lod.values["Meshes"][0]["Mesh"] = {"ref": lod.index}
+        with self.assertRaisesRegex(rttibin.FormatError, "nest too deeply"):
+            quiet(lvl.build, "x")
+
 class RegistryTest(unittest.TestCase):
     def test_registered(self):
         reg = registry.Registry()

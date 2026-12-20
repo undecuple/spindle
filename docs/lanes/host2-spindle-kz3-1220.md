@@ -1,6 +1,6 @@
 # Lane report: host2/spindle-kz3-1220 (Killzone 3 reader)
 
-Last updated 2026-12-20 17:55 CST by the host2 lane (lane2).
+Last updated 2026-12-20 17:59 CST by the host2 lane (lane2), independent review.
 
 **Branch:** `host2/spindle-kz3-1220`, from `main` 2f8f13b (which already has the texture-slot schema).
 **Goal:** a registered `kz3.level` reader built from the Hammer proof of concept's decoders:
@@ -70,11 +70,21 @@ Last updated 2026-12-20 17:55 CST by the host2 lane (lane2).
       topology 1 (37,685 and 65,766 triangles sampled).
     - They are now read the same way and counted (`kz3_index_arrays_with_topology_flag_0x80`). ASSUMPTION: the
       flag does not change the layout.
+- 2026-12-20 17:59: independent review (lane2 reviewer). Re-ran `tests/run.sh` under a temporary HOME and XDG with
+  `systemd-run --user --scope -p MemoryMax=8G`: exit 0, the same counts as the lane recorded. Two gaps found and fixed:
+  - **Planted fault not caught:** the "indices reach past the vertex array" guard (`>=` made `>`) passed every
+    test. With that fault an index equal to the vertex count raises an `IndexError` (CLI exit 1) instead of a
+    `FormatError`. New `GuardTest.test_indices_past_the_vertex_array` catches it (verified: it errors with the
+    fault, passes without); `GuardTest.test_index_range` covers the index-range guard.
+  - **LOD cycle hung:** a `LodMeshResource` whose first level names itself looped for ever (verified: killed by a
+    15 s timeout). Each LOD hop now counts towards `MAX_DEPTH`, so it stops with `FormatError`.
+    `GuardTest.test_lod_cycle` covers it (verified: it hangs without the fix, passes with it).
 
 ## Tests
 
 - `nix develop ./nix -c tests/run.sh OUT` (last run 17:40, after the topology fix):
-  - 49 pure tests OK, round trip PASS (89 checks), tools PASS (30 checks), then the kz3 CLI test below; exit 0;
+  - 49 pure tests OK (52 after the review's `GuardTest`), round trip PASS (89 checks), tools PASS (30 checks),
+    then the kz3 CLI test below; exit 0;
   - run on the build machine under a temporary HOME and XDG, `systemd-run --user --scope -p MemoryMax=8G`.
 - `nix develop ./nix -c tests/kz3_cli.sh OUT`: "kz3 glb: 23 checks passed", then "kz3 cli: 4 checks passed".
 - `tests/test_core.py`: `test_real_formats_folder_loads` expected no format packages. It now expects `kz3`, and that
