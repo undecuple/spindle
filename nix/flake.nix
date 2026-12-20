@@ -10,6 +10,23 @@
       pkgs = nixpkgs.legacyPackages.${system};
       blender = pkgs.blender;
       root = ../.;
+      lib = nixpkgs.lib;
+      # Every headless Blender suite, tests/blender_<name>.py, is its own check "<name>": the core round trip
+      # (roundtrip), the shared tools (tools) and each title's readers (for example rc). A new suite is picked up
+      # without editing this file.
+      suiteFiles = lib.filter (name: lib.hasPrefix "blender_" name && lib.hasSuffix ".py" name)
+        (builtins.attrNames (builtins.readDir (root + "/tests")));
+      suiteName = file: lib.removeSuffix ".py" (lib.removePrefix "blender_" file);
+      suites = lib.listToAttrs (map (file: {
+        name = suiteName file;
+        value = pkgs.runCommand "spindle-${suiteName file}" { nativeBuildInputs = [ blender ]; } ''
+          cp -r ${root}/spindle ${root}/tests .
+          chmod -R u+w .
+          export HOME=$TMPDIR
+          blender -b --factory-startup --python-exit-code 1 -P tests/${file} -- $TMPDIR/out
+          touch $out
+        '';
+      }) suiteFiles);
     in {
       packages.${system} = { inherit blender; default = blender; };
       devShells.${system}.default = pkgs.mkShellNoCC {
@@ -25,22 +42,6 @@
           python3 -W error::ResourceWarning -m unittest discover -s tests
           touch $out
         '';
-        # Headless build, Godot glTF export and re-import of the synthetic scene.
-        roundtrip = pkgs.runCommand "spindle-roundtrip" { nativeBuildInputs = [ blender ]; } ''
-          cp -r ${root}/spindle ${root}/tests .
-          chmod -R u+w .
-          export HOME=$TMPDIR
-          blender -b --factory-startup --python-exit-code 1 -P tests/blender_roundtrip.py -- $TMPDIR/out
-          touch $out
-        '';
-        # Read-back checks, control groups, sidebar operators and the placement editor.
-        tools = pkgs.runCommand "spindle-tools" { nativeBuildInputs = [ blender ]; } ''
-          cp -r ${root}/spindle ${root}/tests .
-          chmod -R u+w .
-          export HOME=$TMPDIR
-          blender -b --factory-startup --python-exit-code 1 -P tests/blender_tools.py -- $TMPDIR/out
-          touch $out
-        '';
-      };
+      } // suites;
     };
 }

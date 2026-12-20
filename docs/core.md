@@ -131,12 +131,13 @@ To change any of them, pass keyword overrides to `export_gltf()`.
 ## Tests
 
 ```sh
-nix develop ./nix -c tests/run.sh       # the pure-Python tests, the core round trip, the tools test, the R&C readers' round trip
-nix flake check ./nix                   # the same except the R&C readers' round trip, in the Nix sandbox
+nix develop ./nix -c tests/run.sh       # the pure-Python tests, then every tests/blender_*.py suite
+nix flake check ./nix                   # the same, in the Nix sandbox: one check per suite
 ```
 
-`nix flake check` does not run `tests/blender_rc.py` (the R&C readers' Blender round trip); run it through
-`tests/run.sh`. Adding it to the flake checks is for the core's owners (`nix/`).
+Every headless Blender suite is a file `tests/blender_<name>.py`, run by `tests/run.sh` and, as the check `<name>`,
+by `nix flake check` (`roundtrip`, `tools`, `rc`, ...). A title's new suite is picked up by both without editing
+`nix/`.
 
 **The scene.** `tests/fixture.py` writes a synthetic Y-up scene:
 - three instanced crates with a generated checker texture, plus red and cut-out materials;
