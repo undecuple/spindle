@@ -100,6 +100,7 @@ These fields came from the first readers' needs. All are optional, and the defau
 | material `depth_write`, `blend` | Kept as given, raw values included | `extras.spindle_depth_write`, `extras.spindle_blend` |
 | mesh `color_space` | `sRGB` colours are converted to linear | `COLOR_0` (linear) |
 | mesh `color_scale` | Kept | `extras.spindle_color_scale` on the mesh |
+| mesh `exact: true` | Every face kept: a face repeating an earlier face's vertices gets its own vertex copies (appended, same values), so `mesh.validate()` doesn't merge it | Both faces drawn; `extras.spindle_exact_split` maps the added vertices to their source vertices |
 | skin `normalize: false` | Raw weights (each 0 to 1) stay in the vertex groups | Normalised `WEIGHTS_0`, plus `extras.spindle_skin_weights: "raw"` on the mesh |
 | `properties` on meshes and materials | Custom properties, like objects' | Mesh and material `extras` |
 | object `colors` | Per-instance colours as RGBA8. `"extras"` (the default) keeps the mesh shared; `"copy"` gives the object its own mesh with the colours. | `"extras"`: the node's `extras.spindle_instance_colors` gives `file`, `offset` and `length` into `OUT.instance-colors.bin`, or `data` in base64 when exported inline. `"copy"`: a separate mesh with `COLOR_0` |

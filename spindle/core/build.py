@@ -230,6 +230,43 @@ def _colour_layer(mesh, colours, space_name):
     return layer
 
 
+PER_VERTEX = ("positions", "normals", "colors")
+
+
+def _exact(spec):
+    """A source-exact mesh with every face kept: a face that repeats an earlier face's vertices (a game may draw a
+    triangle twice, for example once per batch) gets its own copies of those vertices, so neither Blender's
+    mesh.validate() nor the glTF exporter (which validates the mesh too) merges it; the glTF keeps the copies as well.
+    Returns the spec to build from, with the split recorded under "_split"."""
+    if not spec.get("exact", False):
+        return spec
+    seen, repeated, added = set(), [], []
+    faces = []
+    count = len(spec["positions"])
+    for index, face in enumerate(spec["faces"]):
+        key = tuple(sorted(face))
+        if key in seen:
+            repeated.append(index)
+            face = list(range(count + len(added), count + len(added) + len(face)))
+            added.extend(spec["faces"][index])
+        seen.add(key)
+        faces.append(list(face))
+    out = dict(spec, faces=faces)
+    out["_split"] = {"repeated_faces": repeated, "source_vertices": added, "first_added": count}
+    if not added:
+        return out
+    for key in PER_VERTEX:
+        if key in spec:
+            out[key] = list(spec[key]) + [spec[key][v] for v in added]
+    if "uvs" in spec:
+        out["uvs"] = [list(layer) + [layer[v] for v in added] for layer in spec["uvs"]]
+    if "skin" in spec:
+        skin = spec["skin"]
+        out["skin"] = dict(skin, joints=list(skin["joints"]) + [skin["joints"][v] for v in added],
+                           weights=list(skin["weights"]) + [skin["weights"][v] for v in added])
+    return out
+
+
 def _mesh(spec, space, materials, skeletons):
     mesh = bpy.data.meshes.new(spec["name"])
     mesh.from_pydata([space.point(p) for p in spec["positions"]], [], [list(f) for f in spec["faces"]])
@@ -251,8 +288,27 @@ def _mesh(spec, space, materials, skeletons):
         mesh["spindle_skin_weights"] = "raw"
     for key, value in spec.get("properties", {}).items():
         mesh[key] = value
+    if "_split" in spec:
+        mesh["spindle_exact"] = True
+        mesh["spindle_exact_split"] = spec["_split"]
     mesh.update()
-    mesh.validate(clean_customdata=False)
+    if spec.get("exact", False):
+        # Source-exact: keep every face as given (validate would merge repeated faces, which a game may draw on
+        # purpose, for example once per batch). Record what validate would have removed instead.
+        probe = mesh.copy()
+        probe.validate(clean_customdata=False)
+        removed = len(mesh.polygons) - len(probe.polygons)
+        bpy.data.meshes.remove(probe)
+        seen, repeated = set(), []
+        for index, face in enumerate(spec["faces"]):
+            key = tuple(sorted(face))
+            if key in seen:
+                repeated.append(index)
+            seen.add(key)
+        mesh["spindle_exact"] = True
+        mesh["spindle_validate_removed"] = {"faces": removed, "repeated_faces": repeated}
+    else:
+        mesh.validate(clean_customdata=False)
     if "normals" in spec:
         mesh.normals_split_custom_set_from_vertices([space.direction(n) for n in spec["normals"]])
     return mesh
@@ -367,7 +423,8 @@ def _instance_colours(obj, spec, mesh_spec):
     if spec.get("instance_colors", "extras") == "copy":
         obj.data = obj.data.copy()
         obj.data.name = f"{mesh_spec['name']}.{spec['name']}"
-        _colour_layer(obj.data, colours, space_name)
+        added = mesh_spec.get("_split", {}).get("source_vertices", [])
+        _colour_layer(obj.data, list(colours) + [colours[v] for v in added], space_name)
         return
     obj["spindle_instance_colors"] = [max(0, min(255, round(c * 255))) for colour in colours for c in colour]
     obj["spindle_instance_colors_space"] = space_name
@@ -382,7 +439,8 @@ def build(scene, folder=".", collection_name=None):
     images = _textures(scene, folder)
     materials = _materials(scene, images)
     skeletons = scene.get("skeletons", [])
-    meshes = [_mesh(m, space, materials, skeletons) for m in scene.get("meshes", [])]
+    mesh_specs = [_exact(m) for m in scene.get("meshes", [])]
+    meshes = [_mesh(m, space, materials, skeletons) for m in mesh_specs]
     objects = []
     for spec in scene.get("objects", []):
         if spec.get("skeleton") is not None:
@@ -404,8 +462,8 @@ def build(scene, folder=".", collection_name=None):
             data = meshes[spec["mesh"]] if spec.get("mesh") is not None else None
             obj = bpy.data.objects.new(spec["name"], data)
             collection.objects.link(obj)
-            if data is not None and "skin" in scene["meshes"][spec["mesh"]]:
-                _skin(obj, scene["meshes"][spec["mesh"]], skeletons[scene["meshes"][spec["mesh"]]["skin"]["skeleton"]])
+            if data is not None and "skin" in mesh_specs[spec["mesh"]]:
+                _skin(obj, mesh_specs[spec["mesh"]], skeletons[mesh_specs[spec["mesh"]]["skin"]["skeleton"]])
         convert = space.camera_matrix if spec.get("camera") is not None else space.object_matrix
         local = convert(spec.get("translation", (0, 0, 0)), spec.get("rotation", (1, 0, 0, 0)),
                         spec.get("scale", (1, 1, 1)))
@@ -420,7 +478,7 @@ def build(scene, folder=".", collection_name=None):
         for key, value in spec.get("properties", {}).items():
             obj[key] = value
         if "colors" in spec:
-            _instance_colours(obj, spec, scene["meshes"][spec["mesh"]])
+            _instance_colours(obj, spec, mesh_specs[spec["mesh"]])
         objects.append(obj)
     for index, spec in enumerate(scene.get("objects", [])):
         anims = [a for a in scene.get("animations", []) if a.get("object") == index]

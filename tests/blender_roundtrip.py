@@ -232,6 +232,41 @@ check(again["crate.0"].data is again["crate.1"].data, "re-imported crates still 
 check(len(bpy.data.actions) >= 2, f"re-imported actions {len(bpy.data.actions)}")
 check(close(again["crate.1"].matrix_world.translation, (0, 2, 0.5), 1e-3), "re-imported crate.1 position")
 
+# Source-exact meshes keep a repeated triangle; the default build lets validate merge it, and exact records that.
+bpy.ops.wm.read_factory_settings(use_empty=True)
+tri = {"positions": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "faces": [[0, 1, 2], [0, 1, 2]]}
+twins = {"schema": "spindle/scene", "version": 1, "units": {"up": "Y", "scale": 1.0},
+         "meshes": [dict(tri, name="merged"), dict(tri, name="kept", exact=True)],
+         "objects": [{"name": "merged", "mesh": 0}, {"name": "kept", "mesh": 1}]}
+twin_collection = build.build(twins, out)
+twin_objects = {o.name: o for o in twin_collection.all_objects}
+check(len(twin_objects["merged"].data.polygons) == 1, "default build: validate merges the repeated triangle")
+kept = twin_objects["kept"].data
+check(len(kept.polygons) == 2 and len(kept.vertices) == 6, f"exact mesh keeps both triangles ({len(kept.polygons)})")
+record = kept["spindle_exact_split"].to_dict()
+check(list(record["repeated_faces"]) == [1] and list(record["source_vertices"]) == [0, 1, 2]
+      and record["first_added"] == 3, f"exact mesh records the split {record}")
+twin_glb = os.path.join(out, "twins.glb")
+export.export_gltf(twin_glb, twin_collection)
+twin_doc = glb.read(twin_glb)
+counts = {m["name"]: twin_doc["accessors"][m["primitives"][0]["indices"]]["count"] for m in twin_doc["meshes"]}
+check(counts == {"merged": 3, "kept": 6}, f"exported index counts {counts}")
+kept_doc = next(m for m in twin_doc["meshes"] if m["name"] == "kept")
+_, twin_binary = glb.load(twin_glb)
+points = glb.accessor(twin_doc, twin_binary, kept_doc["primitives"][0]["attributes"]["POSITION"])
+check(len(points) == 6 and len({tuple(round(c, 6) for c in p) for p in points}) == 3,
+      f"the glTF keeps the copies, at the source positions ({points})")
+check(kept_doc.get("extras", {}).get("spindle_exact_split", {}).get("repeated_faces") == [1],
+      f"split record in mesh extras {kept_doc.get('extras')}")
+check(len(twin_objects["kept"].data.polygons) == 2, "the export left the exact mesh's faces in place")
+from spindle.core import schema  # noqa: E402
+try:
+    schema.validate(dict(twins, meshes=[dict(tri, name="bad", exact="yes")], objects=[]))
+    refused = False
+except schema.SchemaError:
+    refused = True
+check(refused, "a non-boolean exact is refused")
+
 # The add-on shell registers and unregisters cleanly, with its menu operators and preferences.
 import spindle  # noqa: E402
 from spindle.core import ui  # noqa: E402

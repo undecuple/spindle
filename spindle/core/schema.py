@@ -23,7 +23,7 @@ player's own files; the core never sees a game format. Indices refer to position
                      "colors": [[r, g, b, a]] per vertex, "face_materials": [material] per face,
                      "skin": {"skeleton": skel, "joints": [[bone]] per vertex, "weights": [[w]] per vertex,
                               "normalize": true},
-                     "color_space": "linear" | "sRGB", "color_scale": 1.0, "properties": {...}}],
+                     "color_space": "linear" | "sRGB", "color_scale": 1.0, "exact": false, "properties": {...}}],
       "skeletons": [{"name", "bones": [{"name", "parent": bone | null, "matrix": 4x4 rest matrix, "length"}]}],
       "animations":[{"name", "skeleton": skel | "object": obj, "fps": 30,
                      "tracks": [{"bone": name (skeleton animations only), "frames": [f], "location": [[x, y, z]],
@@ -57,6 +57,11 @@ Extensions (all optional; the defaults keep the behaviour above):
   spindle_blend) exactly as given, for the port's import step. Use blend.raw for source values.
 - color_space: per-vertex colours are linear by default; "sRGB" colours are converted to linear, which is what
   glTF's COLOR_0 holds. color_scale (for example 2.0 when a shader doubles vertex colour) goes to mesh extras.
+- exact: true keeps every face as given. Blender's mesh.validate(), which the build and the glTF exporter both run,
+  merges repeated faces (the same vertices), and a game may draw a triangle twice on purpose. With exact, a repeated
+  face gets its own copies of its vertices in Blender (appended after the source vertices, with the same values), so
+  it survives, in Blender and in the glTF (which keeps the copies too). The mesh records spindle_exact_split = {"repeated_faces": [face indices], "source_vertices": [the source vertex of
+  each added vertex], "first_added": source vertex count}, carried to the glTF as mesh extras, for write-back.
 - skin.normalize: true (default) writes normalised weights; false keeps the raw weights (each 0 to 1) in the
   vertex groups. glTF export always normalises; the mesh's extras say the source was raw.
 - properties on meshes and materials become custom properties and then glTF extras, as on objects. Use them for
@@ -262,6 +267,8 @@ def validate(scene):
                 _vectors(uv, 2, count, f"{p}.uvs[{layer}]")
         if "colors" in mesh:
             _vectors(mesh["colors"], 4, count, f"{p}.colors")
+        if "exact" in mesh and not isinstance(mesh["exact"], bool):
+            _fail(f"{p}.exact", "expected true or false")
         if "face_materials" in mesh:
             fm = mesh["face_materials"]
             if not isinstance(fm, list) or len(fm) != len(faces):
