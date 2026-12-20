@@ -63,8 +63,9 @@ class MeshBuilder:
         if not self.faces:
             return None
         count = len(self.positions)
+        # exact: the game may draw a triangle twice (for example under two batches' materials); keep every face.
         mesh = {"name": self.name, "positions": self.positions, "faces": self.faces,
-                "face_materials": self.face_materials}
+                "face_materials": self.face_materials, "exact": True}
         for key, values in (("normals", self.normals), ("colors", self.colors)):
             if values:
                 if len(values) != count:

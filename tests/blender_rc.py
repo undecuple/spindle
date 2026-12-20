@@ -86,9 +86,9 @@ objects, doc = run("rc1_level", scene)
 a, b = objects["Tie_0018_00000"], objects["Tie_0018_00001"]
 check(a.data is b.data, "Tie instances share one mesh")
 faces = len(a.data.polygons)
-check(faces in (2, 3), f"Tie faces {faces}")
-if faces != 3:
-    print("note: the core's mesh.validate() removed a repeated triangle the reader kept (3 in the scene)")
+check(faces == 3, f"Tie keeps its repeated triangle (3 faces, got {faces})")
+split = a.data.get("spindle_exact_split")
+check(split is not None and list(split["repeated_faces"]), "Tie mesh records the exact split")
 check(close(b.matrix_world.translation, (1000, -1000, 0.5)), f"Tie B at {tuple(b.matrix_world.translation)}")
 images = [i for i in bpy.data.images if i.filepath.endswith(".dds")]
 check(images and all(tuple(i.size) == (4, 4) for i in images), "DDS textures load at 4x4")

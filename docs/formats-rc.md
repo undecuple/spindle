@@ -237,7 +237,8 @@ No reader emits per-instance colours: the HD instance's ambient and light-select
 ## Fidelity choices (route B importer)
 
 - **No triangle is dropped.** rc-blender skipped degenerate triangles and de-duplicated triangles across a model's
-  batches (so one repeated under a second material was lost). Here every batch keeps its triangles, repeats included;
+  batches (so one repeated under a second material was lost). Here every batch keeps its triangles, repeats included
+  (every mesh is `exact: true`, so the core keeps a repeated face and records `spindle_exact_split`);
   degenerate ones go to the mesh's `degenerate` property with their batch and index position. A model whose triangles
   are all degenerate has no schema mesh (`mesh.<mesh>.no_faces` on the root), but every placement of it stays as an
   empty object with its transform, `source_matrix`, offsets and ids (`rc_no_faces: true`), in the HD and the later
@@ -317,8 +318,7 @@ writer. No binary blob is copied from anywhere.
   `MIRROR`, Shrub `CLAMP`) and the raw wrap codes in the material extras, mesh and material properties as custom
   properties and extras, depth write and the Moby blend in the material extras, terrain colours kept linear with
   `color_scale` 2.0 in the mesh extras, the actor armatures, bone parents and vertex groups, and the rigid HD model.
-  It prints `note:` lines where the core differs from the readers' fidelity choices; at present the core's
-  `mesh.validate()` removes the repeated Tie triangle that the reader keeps. The Blender preview keeps texels at the
+  It checks that the repeated Tie triangle survives (3 faces, with `spindle_exact_split` recorded). The Blender preview keeps texels at the
   alpha reference, as the game and the export do (checked, not a note). Raw skin weights are checked kept in Blender (HD actor vertex
   1: 100/255) and flagged raw in the mesh extras.
 
