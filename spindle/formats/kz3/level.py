@@ -224,9 +224,12 @@ class Level:
             if ia.cls != "IndexArrayResource" or ia.blob is None:
                 raise FormatError(f"{ia.file.name}: object {ia.index} is a {ia.cls}, not an index array")
             try:
-                self._index_cache[key] = geometry.decode_indices(ia.blob, ia.end)
+                indices, flag = geometry.decode_indices(ia.blob, ia.end)
             except FormatError as error:
                 raise FormatError(f"{ia.file.name}: index array {ia.index}: {error}") from None
+            if flag:
+                self.count("index arrays with topology flag 0x80")
+            self._index_cache[key] = indices
         return self._index_cache[key]
 
     # meshes

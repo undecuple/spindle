@@ -27,7 +27,7 @@ def parse(blob, inline):
     if len(blob) < 17:
         return None, "short texture header"
     info = TextureInfo()
-    info.kind, lw, lh, _, info.mips, info.format, info.flag = blob[0], blob[1], blob[2], blob[3], blob[4], blob[5], blob[6]
+    info.kind, lw, lh, info.mips, info.format, info.flag = blob[0], blob[1], blob[2], blob[4], blob[5], blob[6]
     info.full = int.from_bytes(blob[9:13], "big")
     if info.kind != 0:
         return None, f"texture type {info.kind} (not 2D)"

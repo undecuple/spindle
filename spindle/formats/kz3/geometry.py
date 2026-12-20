@@ -4,8 +4,8 @@ VertexArrayResource payload (big-endian, from offset 0 of the payload):
     u32 vertex count n, u32 stream count, per stream: u32 flags, u32 stride, u32 element count, elements of 8 bytes
     (u32 semantic, u8 offset, u8 storage, u8 components, u8 slot); then either every stream's n x stride bytes back
     to back, or (streamed arrays) one u32: the offset of that data in the file's .corestream.
-IndexArrayResource payload: padding to a 4-byte file offset, u32 count, u32 topology (1), u32 index size (2), then
-    count big-endian u16 indices.
+IndexArrayResource payload: padding to a 4-byte file offset, u32 count, u32 topology (1, or 0x81), u32 index size
+    (2), then count big-endian u16 indices.
 
 Semantics and storage codes as seen on the disc (checked on the Pyrrhus beach cores: normals agree with the face
 normals; ranges are recorded in docs/formats-kz3.md):
@@ -111,18 +111,24 @@ def decode_vertices(blob, stream_data=None):
     return VertexArray(count, attributes, layout)
 
 
+FLAG = 0x80  # set on the topology of some index arrays; ASSUMPTION: it does not change the layout (below)
+
+
 def decode_indices(blob, file_offset_end):
-    """The u16 indices of an index array. file_offset_end is the file offset where the payload ends (its start is
-    padded to a 4-byte file offset)."""
+    """(u16 indices, flag) of an index array. file_offset_end is the file offset where the payload ends (its start
+    is padded to a 4-byte file offset). Topology 0x81 (flag 0x80) occurs in some cores, on a quarter to a third of
+    the arrays of the two cores checked. Read as triangle lists, their faces agree with the vertex normals as often
+    as those of topology 1 (94 % against 91 %), and their indices fill the payload exactly. So they are read the
+    same way, and counted."""
     pad = (len(blob) - file_offset_end) % 4
     if len(blob) < pad + 12:
         raise FormatError("index array payload shorter than its header")
     count, topology, width = struct.unpack_from(">III", blob, pad)
-    if (topology, width) != (1, 2):
-        raise FormatError(f"index array with topology {topology} and index size {width} (expected 1 and 2)")
+    if (topology & ~FLAG, width) != (1, 2):
+        raise FormatError(f"index array with topology {topology} and index size {width} (expected 1 or 0x81, and 2)")
     if pad + 12 + 2 * count > len(blob):
         raise FormatError(f"index array of {count} indices runs past its payload")
-    return struct.unpack_from(f">{count}H", blob, pad + 12)
+    return struct.unpack_from(f">{count}H", blob, pad + 12), topology & FLAG
 
 
 def finite(values):

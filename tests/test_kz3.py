@@ -266,7 +266,9 @@ class PayloadTest(unittest.TestCase):
 
     def test_index_array(self):
         blob = fx.index_array([0, 1, 2])(0)
-        self.assertEqual(geometry.decode_indices(blob, len(blob)), (0, 1, 2))
+        self.assertEqual(geometry.decode_indices(blob, len(blob)), ((0, 1, 2), 0))
+        flagged = blob[:4] + struct.pack(">I", 0x81) + blob[8:]
+        self.assertEqual(geometry.decode_indices(flagged, len(flagged)), ((0, 1, 2), 0x80))
         bad = blob[:4] + struct.pack(">I", 5) + blob[8:]
         with self.assertRaisesRegex(rttibin.FormatError, "topology 5"):
             geometry.decode_indices(bad, len(bad))

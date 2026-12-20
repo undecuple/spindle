@@ -72,6 +72,8 @@ tools, read-only; only counts are kept here).
 | A primitive draws `indices[StartIndex:EndIndex]` with `IndexOffset` added | 709 index arrays are tiled exactly by their primitives' ranges; 38 are shared by several primitives with different offsets. |
 | Streamed vertex arrays: the header is followed by one u32, the offset of the data in the `.corestream` | 94 of 204 arrays in one core. They start right after the streamed texture levels. |
 | Texture header and streamed top levels | Every texture's chain size matches its mip sizes. |
+| Index topology 0x81 (flag 0x80) is read like 1 (ASSUMPTION) | Same payload size; faces agree with vertex normals at the same rate (94 % against 91 %). Counted on the root object. |
+| Real data | 102 section cores read and validate (one also through Blender); counts in `docs/lanes/host2-spindle-kz3-1220.md`. |
 
 **ASSUMPTIONs** (marked in the code too):
 - Two-component UVs are stored with v down, so the reader flips them. Four-component UVs are stored with v up and

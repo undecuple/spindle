@@ -150,7 +150,8 @@ class Object:
     __slots__ = ("index", "cls", "values", "blob", "inline", "end", "file")
 
     def __init__(self, index, cls):
-        self.index, self.cls, self.values, self.blob, self.inline, self.end, self.file = index, cls, {}, None, 0, 0, None
+        self.index, self.cls, self.values = index, cls, {}
+        self.blob, self.inline, self.end, self.file = None, 0, 0, None
 
     def __getitem__(self, key):
         return self.values[key]
