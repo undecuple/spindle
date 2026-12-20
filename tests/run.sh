@@ -17,4 +17,8 @@ for suite in tests/blender_*.py; do
   grep -v -E '^(Read prefs|Blender quit|$)' "$out/$name.log" | grep -v -E '^[0-9:]+ \| (INFO|WARNING):' | tail -20
   ((rc == 0)) || { echo "suite $name failed (exit $rc); log: $out/$name.log"; status=$rc; }
 done
+kz3=0
+tests/kz3_cli.sh "$out/kz3" >"$out/kz3.log" 2>&1 || kz3=$?
+tail -5 "$out/kz3.log"
+((status)) || status=$kz3
 exit "$status"

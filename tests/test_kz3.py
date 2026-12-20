@@ -1,0 +1,331 @@
+"""Pure-Python tests of the Killzone 3 reader on synthetic files (tests/kz3_fixture.py). No Blender, no game data."""
+import copy
+import io
+import json
+import math
+import os
+import struct
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import kz3_fixture as fx  # noqa: E402
+from spindle.core import registry, schema  # noqa: E402
+from spindle.formats import kz3  # noqa: E402
+from spindle.formats.kz3 import geometry, rttibin, textures  # noqa: E402
+
+
+def quiet(fn, *args):
+    with redirect_stdout(io.StringIO()):
+        return fn(*args)
+
+
+class Kz3Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.data = os.path.join(self.tmp.name, "game")
+        self.out = os.path.join(self.tmp.name, "out")
+        fx.write(self.data)
+        self.rtti = os.path.join(self.data, "rtti.json")
+        self.core = os.path.join(self.data, "level.core")
+
+    def options(self, **extra):
+        opts = {"rtti": self.rtti, "shared": os.path.join(self.data, "shared.core"),
+                "textures": os.path.join(self.out, "textures")}
+        opts.update(extra)
+        return opts
+
+    def read(self, path=None, **extra):
+        return quiet(kz3.read_level, path or self.core, self.options(**extra))
+
+    def rewrite(self, name, data):
+        with open(os.path.join(self.data, name), "wb") as out:
+            out.write(data)
+
+
+class LevelTest(Kz3Case):
+    def setUp(self):
+        super().setUp()
+        self.scene = self.read()
+        self.objects = {o["name"]: o for o in self.scene["objects"]}
+        self.meshes = {m["name"]: m for m in self.scene["meshes"]}
+
+    def test_valid_scene(self):
+        self.assertIs(schema.validate(self.scene), self.scene)
+        self.assertEqual(self.scene["units"], {"up": "Z", "scale": 1.0})
+
+    def test_instancing(self):
+        self.assertEqual(len(self.scene["meshes"]), 2)
+        self.assertEqual(sorted(self.objects), ["crate_1", "crate_2", "level", "lod", "multi", "multi.0", "multi.1"])
+        o = self.objects
+        self.assertEqual(o["crate_1"]["mesh"], o["crate_2"]["mesh"])
+        self.assertEqual(o["crate_1"]["mesh"], o["multi.0"]["mesh"])
+        self.assertEqual(o["lod"]["mesh"], o["multi.1"]["mesh"])
+        self.assertNotEqual(o["lod"]["mesh"], o["crate_1"]["mesh"])
+        self.assertNotIn("mesh", o["multi"])
+        root = self.scene["objects"].index(o["level"])
+        self.assertTrue(all(o[n]["parent"] == root for n in ("crate_1", "crate_2", "lod", "multi")))
+        multi = self.scene["objects"].index(o["multi"])
+        self.assertEqual(o["multi.0"]["parent"], multi)
+        self.assertEqual(o["lod"]["properties"]["kz3_lod_levels"], 2)
+
+    def test_transforms(self):
+        o = self.objects
+        self.assertEqual(o["crate_1"]["translation"], [10, 0, 0])
+        self.assertEqual(o["crate_1"]["scale"], [1, 1, 1])
+        self.assertEqual(o["crate_2"]["translation"], [-10, 0, 0])
+        self.assertEqual(o["crate_2"]["scale"], [2, 2, 2])
+        w, x, y, z = o["crate_2"]["rotation"]
+        self.assertAlmostEqual(w, math.sqrt(0.5))
+        self.assertAlmostEqual(z, math.sqrt(0.5))
+        self.assertEqual(o["multi.0"]["translation"], [0, 0, 5])
+        self.assertAlmostEqual(o["multi.1"]["rotation"][3], math.sqrt(0.5))
+
+    def test_quad_mesh(self):
+        mesh = self.scene["meshes"][self.objects["crate_1"]["mesh"]]
+        self.assertEqual(mesh["positions"], [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0]])
+        self.assertEqual(mesh["faces"], [[0, 1, 2], [0, 2, 3]])
+        for n in mesh["normals"]:
+            self.assertAlmostEqual(n[2], 1.0)
+        self.assertEqual(mesh["colors"][0], [1.0, 128 / 255, 0.0, 1.0])
+        self.assertEqual(len(mesh["uvs"]), 2)
+        self.assertEqual(mesh["uvs"][0][2], [2.0, 2.0])   # diffuse: the second pair, kept as stored
+        self.assertEqual(mesh["uvs"][1][2], [1.0, 1.0])   # lightmap: the first pair
+        self.assertEqual(mesh["properties"]["kz3_uv_layers"], "diffuse,lightmap")
+
+    def test_streamed_mesh(self):
+        mesh = self.meshes["sheet"]
+        self.assertEqual(mesh["positions"], [list(map(float, p)) for p in fx.STREAMED])
+        self.assertEqual(mesh["faces"], [[0, 1, 2]])
+        self.assertEqual(len(mesh["uvs"]), 1)
+        self.assertEqual(mesh["uvs"][0][1], [1.0, 1.0])   # two components: v flipped (stored 0)
+        self.assertAlmostEqual(mesh["normals"][0][1], -1.0, places=3)
+
+    def test_materials(self):
+        mats = {m["name"]: m for m in self.scene["materials"]}
+        self.assertEqual(sorted(mats), ["glass", "rock"])
+        rock = mats["rock"]
+        self.assertEqual((rock["alpha_mode"], rock["alpha_compare"]), ("CLIP", "GREATER"))
+        self.assertAlmostEqual(rock["alpha_cutoff"], 128 / 255)
+        self.assertFalse(rock["double_sided"])
+        self.assertTrue(rock["depth_write"])
+        roles = [(s["name"], s["role"], s["uv"]) for s in rock["textures"]]
+        self.assertEqual(roles, [("inSampler0", "base_color", 0), ("inSampler1", "other", 0),
+                                 ("inSampler_LM", "other", 1)])
+        self.assertEqual(rock["textures"][0]["source"]["format"], "S3TC1")
+        self.assertEqual(rock["textures"][1]["source"]["format"], "S3TC5")
+        glass = mats["glass"]
+        self.assertEqual((glass["alpha_mode"], glass["blend"]["mode"]), ("BLEND", "ALPHA"))
+        self.assertTrue(glass["double_sided"])
+        self.assertFalse(glass["depth_write"])
+        self.assertEqual(glass["properties"]["kz3_technique"], "Deferred.Transparency")
+
+    def test_textures(self):
+        texs = self.scene["textures"]
+        self.assertEqual([t["colorspace"] for t in texs], ["sRGB", "Non-Color", "Non-Color"])
+        sizes = []
+        for t in texs:
+            with open(t["path"], "rb") as f:
+                data = f.read()
+            self.assertEqual(data[:4], b"DDS ")
+            sizes.append((struct.unpack_from("<II", data, 12), data[84:88], len(data) - 128))
+        self.assertEqual(sizes, [((8, 8), b"DXT1", 32), ((8, 8), b"DXT5", 64), ((4, 4), b"DXT1", 8)])
+        with open(texs[1]["path"], "rb") as f:   # the streamed top level comes from the .corestream
+            self.assertEqual(f.read()[128:], fx.dxt_chain(22, 8, 8, 1)[0])
+
+    def test_counts(self):
+        props = self.objects["level"]["properties"]
+        self.assertEqual(props["kz3_instances_placed"], 4)
+        self.assertEqual(props["kz3_instances_in_the_core"], 5)
+        self.assertEqual(props["kz3_instances_without_a_readable_mesh_resource"], 1)
+        self.assertEqual(props["kz3_external_references_not_resolved"], 1)
+        self.assertEqual(props["kz3_depth_only_primitives_occluders_left_out"], 1)
+        self.assertEqual(props["kz3_degenerate_triangles_dropped"], 1)
+        self.assertEqual(props["kz3_textures_written"], 3)
+        self.assertEqual(props["kz3_shared_cores"], 1)
+
+    def test_archive_matches_files(self):
+        archive = os.path.join(self.data, "level.psarc")
+        scene = quiet(kz3.read_level, archive, self.options(
+            entry="LocalCachePS3/lumps/level.core", shared="lumps/shared.core",
+            textures=os.path.join(self.out, "t2")))
+        def strip(s):
+            return [m["positions"] for m in s["meshes"]], [o["name"] for o in s["objects"]]
+        self.assertEqual(strip(scene), strip(self.scene))
+        self.assertEqual(len(scene["textures"]), 3)
+
+    def test_without_textures_or_shared(self):
+        scene = quiet(kz3.read_level, self.core, {"rtti": self.rtti})
+        schema.validate(scene)
+        self.assertEqual(scene["textures"], [])
+        root = scene["objects"][0]["properties"]
+        self.assertEqual(root["kz3_external_references_not_resolved"], 2)
+        rock = next(m for m in scene["materials"] if m["name"] == "rock")
+        self.assertEqual(rock["properties"]["kz3_samplers"], "inSampler0,inSampler1,inSampler_LM")
+
+    def test_occluders_option(self):
+        scene = self.read(occluders="1")
+        self.assertEqual(len(next(m for m in scene["meshes"] if m["name"] == "sheet")["faces"]), 2)
+
+
+class StrictTest(Kz3Case):
+    """Each planted fault must stop the reader with a FormatError that names it (a SchemaError: exit code 2)."""
+
+    def fails(self, expect, path=None, **extra):
+        with self.assertRaises(rttibin.FormatError) as caught:
+            self.read(path, **extra)
+        self.assertIsInstance(caught.exception, schema.SchemaError)
+        self.assertIn(expect, str(caught.exception))
+
+    def test_magic(self):
+        data = bytearray(fx.build()["level.core"])
+        data[0:1] = b"X"
+        self.rewrite("level.core", bytes(data))
+        self.fails("not an RTTIBin<1.73> file")
+
+    def test_truncated(self):
+        self.rewrite("level.core", fx.build()["level.core"][:-1])
+        self.fails("level.core")
+
+    def test_trailing_bytes(self):
+        self.rewrite("level.core", fx.build()["level.core"] + b"\0")
+        self.fails("1 bytes left")
+
+    def test_stored_length(self):
+        data = bytearray(fx.build()["level.core"])
+        # Lengthen the stored length of the last object (an instance, so no payload absorbs the difference).
+        core = rttibin.Core(bytes(data), rttibin.Schema(fx.schema()))
+        table = b"".join(i + struct.pack(">I", n) for i, n in core.ids)
+        start = bytes(data).find(table)
+        self.assertGreater(start, 0)
+        struct.pack_into(">I", data, start + len(table) - 4, core.ids[-1][1] + 1)
+        self.rewrite("level.core", bytes(data))
+        self.fails("stored length")
+
+    def test_unknown_class(self):
+        rtti = fx.schema()
+        rtti["classes"] = [c for c in rtti["classes"] if c["name"] != "LodMeshResource"]
+        with open(self.rtti, "w") as out:
+            json.dump(rtti, out)
+        self.fails("class 'LodMeshResource' is not in the RTTI schema")
+
+    def test_missing_schema(self):
+        with self.assertRaises(rttibin.FormatError) as caught:
+            quiet(kz3.read_level, self.core, {})
+        self.assertIn("needs the RTTI schema", str(caught.exception))
+
+    def test_textures_inside_input_folder(self):
+        self.fails("outside the input's folder", textures=os.path.join(self.data, "tex"))
+
+    def test_archive_needs_entry(self):
+        self.fails("needs --option entry", path=os.path.join(self.data, "level.psarc"))
+
+    def test_encrypted_archive(self):
+        path = os.path.join(self.data, "level.psarc")
+        with open(path, "rb") as f:
+            data = bytearray(f.read())
+        struct.pack_into(">I", data, 28, 4)
+        self.rewrite("level.psarc", bytes(data))
+        self.fails("encrypted", path=path, entry="level.core")
+
+    def test_missing_corestream(self):
+        os.remove(os.path.join(self.data, "level.corestream"))
+        self.fails("no .corestream")
+
+
+class PayloadTest(unittest.TestCase):
+    """The payload decoders on their own, with planted faults."""
+
+    def test_vertex_extent(self):
+        blob = fx.vertex_array(1, [(33, 12, [(0, 0, 2, 3)])], struct.pack(">fff", 1, 2, 3))
+        self.assertEqual(geometry.decode_vertices(blob).attributes[0], [(1.0, 2.0, 3.0)])
+        with self.assertRaisesRegex(rttibin.FormatError, "header describes"):
+            geometry.decode_vertices(blob[:-1])
+
+    def test_element_past_stride(self):
+        blob = fx.vertex_array(1, [(33, 8, [(0, 0, 2, 3)])], bytes(8))
+        with self.assertRaisesRegex(rttibin.FormatError, "runs past its stride"):
+            geometry.decode_vertices(blob)
+
+    def test_unknown_storage(self):
+        blob = fx.vertex_array(1, [(33, 12, [(0, 0, 9, 3)])], bytes(12))
+        with self.assertRaisesRegex(rttibin.FormatError, "unknown vertex storage 9"):
+            geometry.decode_vertices(blob)
+
+    def test_packed_normal(self):
+        word = fx.dec3n(0.5, -0.25, 1.0)
+        x, y, z = geometry._dec3n(word)
+        self.assertAlmostEqual(x, 0.5, places=2)
+        self.assertAlmostEqual(y, -0.25, places=2)
+        self.assertAlmostEqual(z, 1.0, places=2)
+
+    def test_index_array(self):
+        blob = fx.index_array([0, 1, 2])(0)
+        self.assertEqual(geometry.decode_indices(blob, len(blob)), (0, 1, 2))
+        bad = blob[:4] + struct.pack(">I", 5) + blob[8:]
+        with self.assertRaisesRegex(rttibin.FormatError, "topology 5"):
+            geometry.decode_indices(bad, len(bad))
+        with self.assertRaisesRegex(rttibin.FormatError, "runs past"):
+            geometry.decode_indices(blob[:-2], len(blob) - 2)
+
+    def test_texture_layouts(self):
+        chain = fx.dxt_chain(20, 8, 8, 4)
+        full = sum(map(len, chain))
+        blob = fx.texture_header(20, 8, 8, 4, full) + b"".join(chain)
+        info, reason = textures.parse(blob, full)
+        self.assertIsNone(reason)
+        self.assertFalse(info.streamed)
+        self.assertEqual(textures.top_level(info, blob, None), chain[0])
+        self.assertEqual(textures.parse(blob[:-1], full)[1], "texture payload size differs from its header")
+        wrong = fx.texture_header(20, 8, 8, 4, full + 8) + b"".join(chain)
+        self.assertEqual(textures.parse(wrong, full)[1], "texture chain size differs from its header")
+        rgba = fx.texture_header(6, 8, 8, 1, 256) + bytes(256)
+        self.assertEqual(textures.parse(rgba, 256)[1], "texture format RGBA_8888")
+
+    def test_transform_rejects(self):
+        from spindle.formats.kz3 import level
+        with self.assertRaisesRegex(rttibin.FormatError, "zero scale"):
+            level.transform(fx.matrix([(0, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)]))
+        t, r, s, sheared = level.transform(fx.matrix([(1, 0, 0, 0), (0.5, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)]))
+        self.assertTrue(sheared)
+        t, r, s, sheared = level.transform(fx.matrix([(-1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1)]))
+        self.assertEqual(s, [-1.0, 1.0, 1.0])
+        self.assertFalse(sheared)
+
+
+class BoundsTest(Kz3Case):
+    def test_primitive_outside_its_box_is_left_out(self):
+        rtti = fx.schema()
+        files = fx.build(rtti)
+        core = rttibin.decode(files["level.core"], rttibin.Schema(rtti))
+        quad = next(o for o in core.objects if o.cls == "StaticMeshResource" and not o["Name"])
+        # Shrink the quad's box in the file: the box floats follow its (empty) Name index and NameIsIdentifier.
+        data = bytearray(files["level.core"])
+        old = struct.pack(">ffffff", 0, 0, -0.1, 2, 2, 0.1)
+        at = bytes(data).find(old)
+        self.assertGreater(at, 0)
+        struct.pack_into(">ffffff", data, at, 0, 0, -0.1, 1, 1, 0.1)
+        self.rewrite("level.core", bytes(data))
+        scene = self.read()
+        props = scene["objects"][0]["properties"]
+        self.assertEqual(props["kz3_primitives_outside_their_bounding_box_not_read"], 1)
+        self.assertNotIn("crate_1", [o["name"] for o in scene["objects"]])
+        self.assertIsNotNone(quad)
+
+
+class RegistryTest(unittest.TestCase):
+    def test_registered(self):
+        reg = registry.Registry()
+        self.assertIn("kz3", registry.load_formats(target=reg))
+        reader = reg.get("kz3.level")
+        self.assertTrue(reader.matches("x/level.core") and reader.matches("data_ps3.psarc"))
+        self.assertIn("rtti", reader.options)
+
+
+if __name__ == "__main__":
+    unittest.main()

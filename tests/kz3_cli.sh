@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# The Killzone 3 reader through the headless CLI: write the synthetic files, read them (core files and archive),
+# check both GLBs, and check that bad input exits with 2. Usage: tests/kz3_cli.sh OUT_FOLDER (Blender on PATH).
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+out=$1
+mkdir -p "$out"
+game=$out/game
+python3 "$root/tests/kz3_fixture.py" "$game" >/dev/null
+cli=(blender -b --factory-startup --python-exit-code 1 -P "$root/spindle/core/cli.py" --)
+run() {  # run LOG ARGS...: the CLI, failing with the log's tail
+  local log=$1
+  shift
+  "${cli[@]}" "$@" >"$log" 2>&1 || { tail -30 "$log"; echo "FAIL: spindle $*"; return 1; }
+}
+run "$out/readers.log" readers
+grep -q '^kz3.level' "$out/readers.log" || { echo "FAIL: kz3.level is not listed"; exit 1; }
+run "$out/files.log" read kz3.level "$game/level.core" "$out/files.glb" --blend "$out/files.blend" \
+  --option rtti="$game/rtti.json" --option shared="$game/shared.core" --option textures="$out/textures-files"
+run "$out/archive.log" read kz3.level "$game/level.psarc" "$out/archive.glb" \
+  --option rtti="$game/rtti.json" --option entry=LocalCachePS3/lumps/level.core \
+  --option shared=LocalCachePS3/lumps/shared.core --option textures="$out/textures-archive"
+python3 "$root/tests/check_kz3_glb.py" "$out/files.glb" "$out/archive.glb"
+code=0
+"${cli[@]}" read kz3.level "$game/level.core" "$out/bad.glb" >"$out/bad.log" 2>&1 || code=$?
+if [[ $code != 2 ]] || ! grep -q "needs the RTTI schema" "$out/bad.log"; then
+  echo "FAIL: a read without the RTTI schema exited with $code, expected 2"
+  exit 1
+fi
+echo "kz3 cli: 4 checks passed (readers, core files, archive, bad input exits 2)"

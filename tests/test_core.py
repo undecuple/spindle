@@ -137,6 +137,7 @@ class RegistryTest(unittest.TestCase):
         loaded = registry.load_formats("spindle.formats", reg)
         self.assertLessEqual(set(loaded), {"kz2", "kz3", "rc"})
         self.assertTrue(all(r.title in loaded for r in reg.all()))
+        self.assertIn("kz3", loaded)
 
 
 if __name__ == "__main__":

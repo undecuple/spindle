@@ -1,0 +1,72 @@
+"""Killzone 3 readers. The format notes, options and open points are in docs/formats-kz3.md.
+
+kz3.level reads one level core (from the game's data_ps3.psarc, or extracted) with the RTTI schema dumped from the
+player's own executable, and returns its placed static meshes, materials and textures as a neutral scene.
+"""
+import os
+
+from ...core.registry import Reader
+from . import level as _level
+from .rttibin import FormatError, Schema, decode
+from .sources import ArchiveSource, FileSource
+
+OPTIONS = {
+    "rtti": "RTTI schema JSON dumped from your own executable (or set SPINDLE_KZ3_RTTI). Required.",
+    "entry": "with a .psarc input: the level core's path inside the archive. Required for archives.",
+    "shared": "cores that hold externally referenced objects (textures, meshes): archive paths for a .psarc input, "
+              "file paths otherwise; separated by ';'",
+    "textures": "folder for the decoded textures (DDS); must be outside the input's folder. Without it, materials "
+                "keep their sampler list but get no images",
+    "occluders": "1 to keep depth-only (occluder) primitives; default 0",
+}
+
+
+def _outside(folder, path):
+    folder, base = os.path.realpath(folder), os.path.realpath(os.path.dirname(os.path.abspath(path)))
+    return os.path.commonpath([folder, base]) != base
+
+
+def read_level(path, options):
+    rtti = options.get("rtti") or os.environ.get("SPINDLE_KZ3_RTTI")
+    if not rtti:
+        raise FormatError("kz3.level needs the RTTI schema: --option rtti=PATH (see docs/formats-kz3.md)")
+    schema = Schema(rtti)
+    texture_dir = options.get("textures")
+    if texture_dir:
+        if not _outside(texture_dir, path):
+            raise FormatError("the textures folder must be outside the input's folder (readers never write there)")
+        os.makedirs(texture_dir, exist_ok=True)
+        texture_dir = os.path.realpath(texture_dir)
+    archive = path.lower().endswith(".psarc")
+    if archive:
+        if not options.get("entry"):
+            raise FormatError("a .psarc input needs --option entry=<path of the level core in the archive>")
+        source, main = ArchiveSource(path), options["entry"]
+    else:
+        source, main = FileSource(path), path
+    shared = [s for s in options.get("shared", "").split(";") if s.strip()]
+    try:
+        files = []
+        for k, name in enumerate([main] + shared):
+            label, data = source.core(name)
+            try:
+                core = decode(data, schema)
+            except FormatError as error:
+                raise FormatError(f"{label}: {error}") from None
+            files.append(_level.LoadedFile(f"f{k}", label, core, lambda n=name: source.stream(n)))
+        stem = os.path.basename(files[0].name)
+        stem = stem[:-5] if stem.lower().endswith(".core") else stem
+        level = _level.Level(files, texture_dir, options.get("occluders", "0") == "1")
+        scene = level.build(stem)
+        # Streams are read lazily: keep the source open until the scene is built.
+        summary = ", ".join(f"{k} {v}" for k, v in sorted(level.counts.items()))
+        print(f"kz3.level: {stem}: {summary}")
+        return scene
+    finally:
+        source.close()
+
+
+def register_readers(registry):
+    registry.add(Reader(id="kz3.level", title="kz3", label="Killzone 3 level core",
+                        extensions=(".core", ".psarc"), read=read_level, options=dict(OPTIONS),
+                        description="Placed static meshes, materials and DXT textures of one level core"))
