@@ -45,7 +45,8 @@ image keeps its own file path, and the CLI's `--record FILE` lists the texture f
 
 **Malformed input.** A read past the end of a source (`struct.error`), an index outside a table (`IndexError`) or a
 missing lookup (`KeyError`) is reported as a ValueError naming the error, and a missing IGHW section a reader needs is a
-ValueError naming the section. In `rc.actor` and `rc.hd_actor` the same errors in one model skip that model and record
+ValueError naming the section. A PSARC block that zlib or lzma refuses is a ValueError too, `Corrupt PSARC <codec>
+block N`, like a short block. In `rc.actor` and `rc.hd_actor` the same errors in one model skip that model and record
 the reason as `actor.<name>.skipped` (prefixed `unreadable:` for the first three); the other models still read. The
 CLI reports a reader's ValueError in one line and exits with 2.
 
@@ -506,9 +507,9 @@ writer. No binary blob is copied from anywhere.
   (repeat kept, degenerate set aside), UV flip, matrices and w lanes, materials, wrap slots (and code 0 read as
   `CLAMP`), depth write from the texture entries, DDS sizes and that textures land in `texture_dir`. Must-fail
   controls: little-endian fields, Tie batches in the 16-byte Shrub stride, a truncated engine, an unknown profile, a
-  bad PSARC magic, a short PSARC block, DXT format 137, a texture extent past the data, a texture folder in, inside or
-  above the input (or beside an extracted level), a second copy of a level with other pixels into a shared texture
-  folder. Two levels share one texture folder without clashing.
+  bad PSARC magic, a short PSARC block, a damaged zlib or lzma PSARC block, DXT format 137, a texture extent past the
+  data, a texture folder in, inside or above the input (or beside an extracted level), a second copy of a level with
+  other pixels into a shared texture folder. Two levels share one texture folder without clashing.
 - `test_rc_later_level.py`: a qfb `main.dat` + `vertices.dat` + `textures.dat` cache (yard units, shaders keyed by
   row, a Tie with a repeated and a degenerate triangle, two placements, a terrain row), an all-degenerate a4o variant
   (placements kept as empties), and an a4o/acit asset-lookup cache (zones, ties, shaders with six-slot bindings,
@@ -518,7 +519,8 @@ writer. No binary blob is copied from anywhere.
 - `test_rc_actors.py`: an a4o cache with one cinematic, one shader and one Moby: three bones with a parent listed
   after its child, a weighted and a rigid primitive in segment 0 and an invalid primitive in masked-off segment 1.
   Checks bone order and matrices, joints through the palettes, raw weights, the degenerate triangle and materials.
-  Must-fail controls: weights summing to 254, rigid tags not 3k + 1, a byte-swapped tag, an unknown id, an HD profile.
+  Must-fail controls: weights summing to 254, rigid tags not 3k + 1, a byte-swapped tag, an unknown id, an HD profile,
+  and the cache rewritten with damaged zlib and lzma blocks, which `rc.actor` and `rc.level` refuse as malformed input.
 - `test_rc_tods.py`: the Tools of Destruction parts ported from Insomniac_Blender, on a synthetic `main.dat` with a
   two-bone Moby. Animations: a pair-frame clip (four stored records, two keys at half rate, a 16-bit position track
   checked as pose values, the untouched rotation from the control's reference) and an 8-bit clip (base + delta << 2
