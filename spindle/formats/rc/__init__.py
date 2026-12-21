@@ -63,9 +63,13 @@ def read_hd_actor(path, options):
 def register_readers(registry):
     registry.add(Reader(
         id="rc.level", title="rc", label="R&C level", extensions=(".psarc", ".ps3"), read=read_level,
-        description="Terrain, Ties, Shrubs, materials and textures of one level, any of the ten profiles",
+        description="Terrain, Ties, Shrubs, materials and textures of one level, any of the ten profiles "
+                    "(tods also Foliage, lightmaps and gameplay Moby placements)",
         options={"game": "profile: " + ", ".join(PROFILES),
                  "level": "HD profiles: level number (default: the lowest in the source)",
+                 "debug_dat": "tods: the level's DEBUG.DAT from your own copy, for source names (optional)",
+                 "game_debug_dat": "tods: BUILT/GAME/DEBUG.DAT from your own copy, for gameplay class names "
+                                   "(optional)",
                  "texture_dir": TEXTURE_DIR}))
     registry.add(Reader(
         id="rc.actor", title="rc", label="R&C actor models (later games)", extensions=(".psarc",), read=read_actor,
@@ -74,6 +78,7 @@ def register_readers(registry):
                  "actors": "cinematic (default: the actors the level's cinematics use) or all",
                  "id": "one model: its uid (0x... for the asset-lookup profiles) or row index (tods, qfb)",
                  "animations": "tods: on (default) or off: the Mobys' inline animations",
+                 "debug_dat": "tods: the level's DEBUG.DAT from your own copy, for source names (optional)",
                  "texture_dir": TEXTURE_DIR}))
     registry.add(Reader(
         id="rc.hd_actor", title="rc", label="R&C HD Moby models", extensions=(".psarc", ".ps3"), read=read_hd_actor,

@@ -338,6 +338,141 @@ class TodsVegetationTest(TodsTest):
             self.level()
 
 
+def strings_section(kind, names):
+    """A blob of NUL-terminated names and a function giving each name's pointer once the section is placed."""
+    blob, where = b"", {}
+    for name in names:
+        where[name] = len(blob)
+        blob += name.encode() + b"\0"
+    return (kind, blob, 1, len(blob)), lambda at, name: at(kind) + where[name]
+
+
+def level_debug_dat(tie_instances=2):
+    """A level DEBUG.DAT with names for every table the synthetic level has (tie_instances: records in 0x72C0)."""
+    names = ["proto/tie_a", "tieA", "tieB", "proto/shrub_1", "proto/shrub_0", "bushA", "bushB", "bushC",
+             "proto/fern", "fernA", "shader/rock", "tex/rock_c.tga", "mobyA", "mobyB", "proto/crate"]
+    section, ptr = strings_section(0x10, names)
+
+    def proto(at, *items):
+        return b"".join(pack("QII", 0x1000 + i, ptr(at, n), 0) for i, n in enumerate(items))
+
+    def inst(at, *items):
+        return b"".join(bytes(range(i, i + 16)) + pack("IHH", ptr(at, n), 0, 0) for i, n in enumerate(items))
+
+    def build(at):
+        ties = inst(at, "tieA", "tieB")[:0x18 * tie_instances]
+        shader = pack("8xI20xI12x", ptr(at, "shader/rock"), ptr(at, "tex/rock_c.tga"))
+        return [section, (0x9280, proto(at, "proto/tie_a"), 1, 0x10), (0x72C0, ties, tie_instances, 0x18),
+                (0x9580, proto(at, "proto/shrub_0", "proto/shrub_1"), 2, 0x10),
+                (0x7560, inst(at, "bushA", "bushB", "bushC"), 3, 0x18), (0x9380, proto(at, "proto/fern"), 1, 0x10),
+                (0x74C0, inst(at, "fernA"), 1, 0x18), (0x5D00, shader, 1, 0x30),
+                (0x73C0, inst(at, "mobyA", "mobyB"), 2, 0x18), (0x9480, proto(at, "proto/crate"), 1, 0x10)]
+    return fx.ighw_with(build)[0]
+
+
+def game_debug_dat(dense=True):
+    section, ptr = strings_section(0x10, ["kEnumLookups", "kVTGenEnums", "ClassA", "ClassC"])
+
+    def build(at):
+        lookups = pack("2I", ptr(at, "kEnumLookups"), ptr(at, "kVTGenEnums"))
+        classes = pack("3I", ptr(at, "ClassA"), 0, ptr(at, "ClassC"))
+        rows = pack("4I", at(0x20), 2, 2, 0) + pack("4I", at(0x30), 3, 3 if dense else 1, 0)
+        return [section, (0x20, lookups, 1, 8), (0x30, classes, 1, 12), (0x25600, rows, 2, 0x10)]
+    return fx.ighw_with(build)[0]
+
+
+def gameplay_dat(version=(0, 2)):
+    """gameplay.dat with two Moby rows: one with a class block (class 2), one without."""
+    def build(at):
+        block = b"IGHW" + pack("HHI4x", *version, 1) + pack("4I", 0x25200, 0x20, 1, 4) + pack("I12x", 2)
+        rows = bytearray(0x90)
+        struct.pack_into(">I", rows, 0, at(0x100))
+        struct.pack_into(">3f3ff", rows, 0x18, 0.9144, 0, 0, 0, 0, math.pi / 2, 2.0)
+        struct.pack_into(">3f3ff", rows, 0x48 + 0x18, 0, 0, 1.8288, 0, 0, 0, 1.0)
+        return [(0x7340, bytes(rows), 2, 0x48), (0x100, block, 1, len(block))]
+    return fx.ighw_with(build)[0]
+
+
+class TodsNamesTest(TodsTest):
+    def files(self, level=None, game=None):
+        level_path = os.path.join(self.tmp.name, "DEBUG.DAT")
+        game_path = os.path.join(self.tmp.name, "game_DEBUG.DAT")
+        with open(level_path, "wb") as stream:
+            stream.write(level or level_debug_dat())
+        with open(game_path, "wb") as stream:
+            stream.write(game or game_debug_dat())
+        return {"debug_dat": level_path, "game_debug_dat": game_path}
+
+    def test_gameplay_mobys_and_names(self):
+        self.cache(tods_main(extra=level_sections()), level_vertices(), [("l/gameplay.dat", gameplay_dat())])
+        scene = self.level(**self.files())
+        schema.validate(scene)
+        objects = {o["name"]: o for o in scene["objects"]}
+        root = scene["objects"][0]["properties"]
+        self.assertEqual(root["rc_count_moby"], 2)
+        first, second = objects["Moby_0_00000"], objects["Moby_0_00001"]
+        self.assertEqual((first["properties"]["class_id"], first["properties"]["class_name"]), (2, "ClassC"))
+        self.assertNotIn("class_id", second["properties"])                    # null class pointer
+        self.assertEqual([round(v, 6) for v in first["translation"]], [1.0, 0.0, 0.0])   # metres / 0.9144
+        self.assertEqual([round(v, 6) for v in second["translation"]], [0.0, 0.0, 2.0])
+        self.assertEqual([round(v, 6) for v in first["scale"]], [2.0, 2.0, 2.0])
+        w, x, y, z = first["rotation"]
+        self.assertAlmostEqual(w, math.sqrt(0.5), places=5)
+        self.assertAlmostEqual(z, math.sqrt(0.5), places=5)
+        self.assertEqual(first["properties"]["source_name"], "mobyA")
+        tie = objects["Tie_0_00001"]["properties"]
+        self.assertEqual(tie["source_name"], "tieB")
+        self.assertEqual(tie["source_guid"], "04030201-0605-0807-090a-0b0c0d0e0f10")   # little-endian GUID
+        self.assertEqual(scene["meshes"][objects["Tie_0_00000"]["mesh"]]["properties"]["source_name"],
+                         "proto/tie_a")
+        self.assertEqual(objects["Shrub_0_00002"]["properties"]["source_name"], "bushC")
+        shrub_mesh = scene["meshes"][objects["Shrub_0_00000"]["mesh"]]
+        self.assertEqual(shrub_mesh["properties"]["source_name"], "proto/shrub_1")      # class 1
+        self.assertEqual(objects["Foliage_0_00000"]["properties"]["source_name"], "fernA")
+        mats = {m["name"]: m for m in scene["materials"]}
+        self.assertEqual(mats["Shader_00000000"]["properties"]["source_name"], "shader/rock")
+        self.assertEqual(mats["Shader_00000000"]["properties"]["source_texture_paths"], "tex/rock_c.tga |  |  | ")
+
+    def test_actor_prototype_name(self):
+        self.cache(tods_main())
+        scene = self.actors(debug_dat=self.files()["debug_dat"])
+        self.assertEqual(scene["objects"][1]["properties"]["source_name"], "proto/crate")
+
+    def test_without_names_or_gameplay(self):
+        self.cache(tods_main(extra=level_sections()), level_vertices())
+        scene = self.level()
+        root = scene["objects"][0]["properties"]
+        self.assertEqual(root["rc_gameplay"], "no gameplay.dat in the level cache")
+        self.assertFalse([o for o in scene["objects"] if "source_name" in o.get("properties", {})])
+
+    # Must-fail controls.
+    def test_mismatched_table_is_not_used(self):
+        self.cache(tods_main(extra=level_sections()), level_vertices(), [("l/gameplay.dat", gameplay_dat())])
+        scene = self.level(**self.files(level=level_debug_dat(tie_instances=1)))
+        root = scene["objects"][0]["properties"]
+        self.assertEqual(root["debug_names.tie_instance.mismatch"], "1 names for 2 records")
+        objects = {o["name"]: o for o in scene["objects"]}
+        self.assertNotIn("source_name", objects["Tie_0_00000"]["properties"])
+        self.assertEqual(objects["Moby_0_00000"]["properties"]["source_name"], "mobyA")   # other tables still used
+
+    def test_bad_class_block_is_recorded(self):
+        self.cache(tods_main(extra=level_sections()), level_vertices(), [("l/gameplay.dat", gameplay_dat((1, 1)))])
+        scene = self.level(**self.files())
+        objects = {o["name"]: o for o in scene["objects"]}
+        self.assertIn("IGHW version 1.1", objects["Moby_0_00000"]["properties"]["class_error"])
+        self.assertNotIn("class_id", objects["Moby_0_00000"]["properties"])
+
+    def test_sparse_class_table_fails(self):
+        self.cache(tods_main(extra=level_sections()), level_vertices(), [("l/gameplay.dat", gameplay_dat())])
+        with self.assertRaisesRegex(ValueError, "not a dense table"):
+            self.level(**self.files(game=game_debug_dat(dense=False)))
+
+    def test_missing_name_file_fails(self):
+        self.cache(tods_main(extra=level_sections()), level_vertices())
+        with self.assertRaisesRegex(ValueError, "debug_dat"):
+            self.level(debug_dat=os.path.join(self.tmp.name, "absent.dat"))
+
+
 class TodsLightmapTest(TodsTest):
     def test_lightmaps_and_uv_animations(self):
         self.cache(tods_main(extra=level_sections()), level_vertices())

@@ -19,8 +19,8 @@ and what they come from are listed in [CREDITS.md](../CREDITS.md); the compariso
 
 | Id | Input | Options |
 |---|---|---|
-| `rc.level` | HD (`rc1`, `rc2`, `rc3`, `dlhd`): `PS3arc.psarc` or an extracted `levelN` folder. Later (`tods`, `qfb`, `acit`, `a4o`, `ffa`, `nexus`): a level's `level_cached.psarc` | `game` (required), `level` (HD only; default: the lowest in the source), `texture_dir` |
-| `rc.actor` | Later profiles: a level's `level_cached.psarc` | `game` (required), `actors` (`cinematic`, the default, or `all`), `id`, `texture_dir` |
+| `rc.level` | HD (`rc1`, `rc2`, `rc3`, `dlhd`): `PS3arc.psarc` or an extracted `levelN` folder. Later (`tods`, `qfb`, `acit`, `a4o`, `ffa`, `nexus`): a level's `level_cached.psarc` | `game` (required), `level` (HD only; default: the lowest in the source), `texture_dir`, `debug_dat` and `game_debug_dat` (tods) |
+| `rc.actor` | Later profiles: a level's `level_cached.psarc` | `game` (required), `actors` (`cinematic`, the default, or `all`), `id`, `texture_dir`, `animations` and `debug_dat` (tods) |
 | `rc.hd_actor` | HD profiles: `PS3arc.psarc` or an extracted `levelN` folder | `game` (required), `level`, `pack` (`engine`, the default, `mobyloadN` or `gameplay_mission_classes[N]`), `id`, `texture_dir` |
 
 `game` is one of the ten profiles: `rc1`, `rc2`, `rc3`, `dlhd` (the HD collection layout) and `tods`, `qfb`, `acit`,
@@ -144,6 +144,26 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \
     0.5 (ASSUMPTION: no game alpha reference is known) and double-sided. Placements are 0xE0-byte rows of 0x9340: a
     row-vector matrix at +0x00 and the descriptor pointer at +0xC4 (an unknown descriptor is an error). Objects are
     `Foliage_0_<n>` with the matrix kept as for Ties.
+  - **Gameplay Mobys.** When the cache holds `gameplay.dat`, each 0x48-byte row of its 0x7340 section becomes an
+    empty `Moby_0_<n>` (the models are `rc.actor`'s; `moby_index` is the 0xD100 row, `rc.actor`'s `id`): position
+    +0x18, ZYX Euler rotation +0x24 (radians, Rz Ry Rx), uniform scale +0x30, Moby index +0x3C. ASSUMPTION (from
+    Insomniac_Blender, which converts main.dat's yards but not these): gameplay positions are metres, so the
+    translation is divided by 0.9144 to stay in source units; the stored floats are `source_position` and the row is
+    `source_record_hex`. The row's first word points to an IGHW 0.2 class block whose 0x25200 payload starts with the
+    class number (`class_id`; a null pointer means none, a malformed block is recorded as `class_error`).
+  - **Names from the player's DEBUG.DAT files** (`tod_names.py`). The reader never searches for them: the player
+    names them. `debug_dat` is the level's own `PS3_GAME/USRDIR/BUILT/LEVELS/<level>/DEBUG.DAT` (loose beside the
+    archives on the disc); its tables are index-parallel to main.dat and gameplay.dat: prototypes {u64, u32 name,
+    u32 0} (Mobys 0x9480, Ties 0x9280, Foliage 0x9380, Shrubs 0x9580), instances {guid[16], u32 name, u16 zone, u16 0}
+    (Mobys 0x73C0, Ties 0x72C0, Foliage 0x74C0, Shrubs 0x7560 in decoded cluster order) and shaders (0x5D00, name
+    +0x08, four texture source paths +0x20). Names go to `source_name` (meshes for prototypes, objects for
+    instances with `source_guid`, printed as a little-endian GUID, and `source_zone`; materials with
+    `source_texture_paths`); object names stay numeric. A table whose count differs from the records decoded is not
+    used and is recorded as `debug_names.<table>.mismatch`. `game_debug_dat` is `PS3_GAME/USRDIR/BUILT/GAME/DEBUG.DAT`:
+    its 0x25600 enum rows ({u32 strings, u32 count, u32 count, u32 flags}; row 0 names the tables) give
+    `kVTGenEnums`, indexed by class number, as `class_name`. A class row that is not dense is an error. The section
+    ids and layouts follow ReLunacy's research, as Insomniac_Blender notes. `rc.actor` takes `debug_dat` too, for the
+    Moby prototype names (`source_name` on the armature).
 
 ### `rc.actor`, later profiles
 
@@ -232,9 +252,9 @@ player's own `DEBUG.DAT` files, given as options.
 | UFrag terrain, Tie placements | 0x6200, 0x9240 | Same (positions / 256, row-vector matrices) | Gaps ported (`tod_level.py`): lightmap indices and UVs, UV animations, UFrag ids |
 | Shrubs | 0xB100 descriptors, 0x9540 clusters | None | Ported (`tod_level.py`) |
 | Foliage | 0xA200 descriptors (branches and sprite cards), 0x9340 placements | None | Ported (`tod_level.py`): branches and LOD 0 cards |
-| Gameplay Moby placements, class names | `gameplay.dat` 0x7340; class block 0x25200; `kVTGenEnums` in the game-wide `DEBUG.DAT` | None | To port |
+| Gameplay Moby placements, class names | `gameplay.dat` 0x7340; class block 0x25200; `kVTGenEnums` in the game-wide `DEBUG.DAT` | None | Ported (`tod_level.py`, `tod_names.py`): empties with class numbers, names from the player's file |
 | Gameplay context | Paths, volumes, Clues, controllers, pods, areas, scents | None | Not yet (lower priority) |
-| `DEBUG.DAT` names | Prototype, instance and shader names from the level's `DEBUG.DAT` | None | To port, from the player's file given as an option |
+| `DEBUG.DAT` names | Prototype, instance and shader names from the level's `DEBUG.DAT` | None | Ported (`tod_names.py`): from the player's file given as `debug_dat` |
 | Materials | Render modes; Tie use bits, reflection tint, parallax, detail tiling; normal and packed channels | Render modes as here; slots; the 128-byte record raw | Gaps to port: the decoded shader constants; texture format 1 (B8) |
 | Streamed high-res mips | 0x9800 + `texstream.dat`, dimensions doubled | Same | Unchanged |
 | Baked lightmaps | 0x5400 pool; Tie +0x5A and UV stream; UFrag +0x4E and vertex +0x0C | None | Ported: indices, UV layer 1, pool textures written and named (not composited) |
@@ -296,7 +316,10 @@ level; every placed object is its child), because the schema's textures have no 
 | tods Foliage object | `rc_group`, `source_index`, `model_id`, `source_offset`, `source_matrix`, `source_matrix_hex` | row, descriptor offset (hex), row offset, matrix as for Ties |
 | tods Shrub / Foliage mesh | `source`, `degenerate`, `no_indices`, `branch`, `cards`, `branch_lods`, `card_lods` | descriptor fields, set-aside triangles, what was expanded, the LODs not read |
 | tods foliage material | `foliage_texture_index`, `texture_id`, `unsupported_format` | the texture ordinal and record |
-| tods root | `rc_count_shrub`, `rc_count_foliage` | placements read |
+| tods root | `rc_count_shrub`, `rc_count_foliage`, `rc_count_moby`, `rc_gameplay` | placements read; why there are no gameplay Mobys |
+| tods Moby object | `rc_group` (`Moby`), `source_index`, `moby_index`, `source_offset`, `source_record_hex`, `source_position`, `class_id`, `class_name`, `class_error` | gameplay.dat row, 0xD100 Moby row, row offset and bytes, stored position (metres), class number and name, or why the class block was not read |
+| tods objects, meshes, materials | `source_name`, `source_guid`, `source_zone`, `source_texture_paths` | names from the player's DEBUG.DAT |
+| tods root | `rc_debug_names`, `rc_class_names`, `debug_names.<table>.mismatch` | which name files were read; tables not used |
 | tods root | `lightmap.<i>.entry`, `.format`, `.not_local`, `.unsupported_format`, `.missing` | pool entries used: the 32 bytes, GCM format byte, and why one has no texture |
 | actor root | `rc_skin_weights`, `actor.<uid>.skipped`, `actor.<uid>.missing`, `rc_count_actor` | weight convention, models not read and why |
 | actor armature | `source_actor_id`, `source_offset`, `rc_skeleton_offset` | uid (16 hex digits) or row, model and skeleton offsets |
@@ -423,7 +446,10 @@ writer. No binary blob is copied from anywhere.
   controls: an out-of-range stream (rejected, one UV layer), a Moby tag in the Tie block, a pool stride of 0x10. Shrubs
   and Foliage: two Shrub classes in one cluster (class order high to low, instancing, int16 / 256 positions), a
   foliage branch and one card. Must-fail controls: a class mask with more bits than ranges, an instance count below
-  and above the clusters' ranges, a foliage placement pointing outside the descriptors.
+  and above the clusters' ranges, a foliage placement pointing outside the descriptors. Names and gameplay
+  Mobys: a synthetic level DEBUG.DAT, game-wide DEBUG.DAT and gameplay.dat (class block, ZYX rotation, metres to
+  yards, a null class pointer). Must-fail controls: a table with fewer names than records (not used, recorded), a
+  class block of the wrong IGHW version (recorded), a class row that is not dense, a `debug_dat` that is not a file.
 - `test_rc_hd_actors.py`: resident models in an rc1 and a dlhd engine (a three-bone chain with a degenerate triangle,
   a special texture id, a vertex with no weight and one whose weights sum to 100 with a first weight of 0, checked as
   raw byte/255 and listed in `w0_zero_vertices`; a rigid model; a model weighting a bone past the count), a

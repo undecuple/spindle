@@ -80,6 +80,14 @@ class Level:
         def get(name):
             return arc.entry(entry_id(arc, name))
 
+        def optional(name):
+            """An entry's bytes, or None when the cache has no such entry."""
+            if not any(p.lower().split("/")[-1] == name + ".dat" for p in arc.names):
+                return None
+            return get(name)
+
+        self.optional = optional
+
         self.cinematics = []
         self.models = {}
         self.game = game
@@ -272,7 +280,8 @@ def later_level(path, options):
     if game == "tods":
         # Tools of Destruction parts ported from Insomniac_Blender (tod_level.py).
         from .tod_level import TodLevel
-        tod = TodLevel(level, scene, root, folder)
+        from .tod_names import load_class_names, load_debug_names
+        tod = TodLevel(level, scene, root, folder, load_debug_names(options, path), load_class_names(options))
     ties = {}
     counts = {"Tie": 0, "Terrain": 0}
 
@@ -309,7 +318,7 @@ def later_level(path, options):
             "source_matrix_hex": neutral.hexbytes(read(level.zones[zone].data, row, "64s")[0])}}, ties[uid])
         neutral.place(obj, neutral.affine(neutral.rows_from_row_vector(raw)))
         if tod:
-            tod.tie_object(obj, row)
+            tod.tie_object(obj, index, row)
         scene["objects"].append(obj)
         counts["Tie"] += 1
     for zone, index, pos, row, piece in level.terrain():
@@ -321,7 +330,7 @@ def later_level(path, options):
         scene["objects"].append(attach(obj, mesh_index))
         counts["Terrain"] += 1
     if tod:
-        tod.vegetation(materials)
+        tod.finish(materials, level.optional("gameplay"))
     if len(scene["objects"]) == 1:
         raise ValueError("Level has no supported geometry")
     root["properties"]["rc_count_tie"] = counts["Tie"]

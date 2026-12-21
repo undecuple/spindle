@@ -151,9 +151,9 @@ def build(level, uid, materials, scene, root, label, animations=False, names=Non
         for clip in clips:
             scene["animations"].append({"skeleton": skel_index, **clip})
     if names is not None:
-        source = names.prototype("moby", uid)
-        if source:
-            rig["properties"]["source_name"] = source
+        table = names.prototype_names("moby", len(level.models))
+        if table:
+            rig["properties"]["source_name"] = table[uid]
     scene["objects"].append(rig)
     scene["objects"].append({"name": f"Actor_{label}_Skin", "mesh": len(scene["meshes"]) - 1,
                              "armature": len(scene["objects"]) - 1, "parent": len(scene["objects"]) - 1,
@@ -182,6 +182,9 @@ def later_actors(path, options):
         raise ValueError("option animations: inline Moby animations are read for tods only")
     animations = animations == "on"
     names = None
+    if game == "tods":
+        from .tod_names import load_debug_names
+        names = load_debug_names(options, path)
     # With id, the cinematics are not needed (and a malformed one must not stop a single-model read).
     level = Level(path, game, clips=which == "cinematic" and not options.get("id"), models=True)
     if options.get("id"):
@@ -221,5 +224,7 @@ def later_actors(path, options):
             root["properties"][f"actor.{label}.skipped"] = reason
     if not built:
         raise ValueError("No actor model could be read" + (" (no cinematic actors)" if not wanted else ""))
+    if names is not None:
+        names.record(root["properties"])
     root["properties"]["rc_count_actor"] = built
     return scene

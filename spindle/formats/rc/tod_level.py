@@ -1,8 +1,9 @@
 # Ported from Insomniac_Blender (Insomniac Asset IO), https://github.com/Tzeentchnet/Insomniac_Blender,
 # release 0.7.9 (commit 8e44152): insomniac_asset_io/games/ratchet_tod/reader.py (read_tie's lightmap-UV stream,
 # _tie_lightmap_uvs, _lightmap_infos, read_zones' Tie lightmap fields and foliage placements, _read_terrain's UFrag
-# fields, read_shrub, read_foliage, _read_shrub_instances), insomniac_asset_io/games/ratchet_tod/uv_animations.py
-# (parse_uv_animations) and insomniac_asset_io/games/resistance_2/reader.py (_decode_foliage_sprite_mesh).
+# fields, read_shrub, read_foliage, _read_shrub_instances, read_gameplay_regions' Moby placements and the DEBUG.DAT
+# name pairing), insomniac_asset_io/games/ratchet_tod/uv_animations.py (parse_uv_animations) and
+# insomniac_asset_io/games/resistance_2/reader.py (_decode_foliage_sprite_mesh, _matrix_from_zyx).
 # Copyright (C) Insomniac Asset IO contributors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Insomniac Asset IO is free software licensed under the GNU General Public License, version 3 or (at your option)
@@ -22,6 +23,8 @@
 - Shrubs: 0x30-byte descriptors in 0xB100 (14-byte vertices, int16 positions / 256), placed by the clustered
   container in 0x9540.
 - Foliage: 0xB0-byte descriptors in 0xA200 (half-float branch meshes and sprite cards), placed by 0x9340 rows.
+- Gameplay Mobys: 0x48-byte rows of gameplay.dat 0x7340 (position, ZYX Euler rotation, uniform scale, Moby index),
+  with their class number from the record's class block; names from the player's DEBUG.DAT files (tod_names.py).
 """
 import math
 
@@ -122,8 +125,9 @@ def animation_text(anim):
 class TodLevel:
     """The Tools of Destruction parts rc.level adds to the scene, beside the shared later-profile reader."""
 
-    def __init__(self, level, scene, root, folder):
+    def __init__(self, level, scene, root, folder, names=None, classes=None):
         self.level, self.scene, self.root, self.folder = level, scene, root, folder
+        self.names, self.classes = names, classes
         self.props = root["properties"]
         self.main = level.zones[0]
         self.uv = uv_animations(self.main)
@@ -131,6 +135,36 @@ class TodLevel:
         self.pool = self.main.sections.get(0x5400)
         if self.pool and self.pool[2] != 0x20:
             raise ValueError(f"Lightmap record stride is {self.pool[2]:#x}; expected 0x20")
+
+    # DEBUG.DAT names (only tables whose count equals the records decoded).
+    def count(self, kind):
+        return self.main.sections.get(kind, (0, 0, 1))[1]
+
+    def prototype_name(self, kind, section, index):
+        if self.names is None:
+            return None
+        names = self.names.prototype_names(kind, self.count(section))
+        return names[index] if names else None
+
+    def instance_name(self, obj, family, index, expected):
+        if self.names is None:
+            return
+        names = self.names.instance_names(family, expected)
+        if names:
+            name, guid, zone = names[index]
+            obj["properties"].update(source_name=name, source_guid=guid, source_zone=zone)
+
+    def name_materials(self):
+        """Shader names and texture source paths from DEBUG.DAT 0x5D00 on the shader materials."""
+        if self.names is None:
+            return
+        shaders = self.names.shader_names(self.count(0x5000))
+        for mat in self.scene["materials"]:
+            props = mat.get("properties", {})
+            if shaders and "shader_id" in props and int(props["shader_id"], 16) < len(shaders):
+                name, paths = shaders[int(props["shader_id"], 16)]
+                props["source_name"] = name
+                props["source_texture_paths"] = " | ".join(paths)
 
     # Lightmaps.
     def lightmap(self, index):
@@ -220,11 +254,15 @@ class TodLevel:
             props["lightmap_uv_rejected"] = " ".join(rejected)
         if animated:
             props["uv_animation"] = "; ".join(animated)
+        name = self.prototype_name("tie", 0x3400, tie_class) if tie_class is not None else None
+        if name:
+            props["source_name"] = name
 
-    def tie_object(self, obj, row):
+    def tie_object(self, obj, index, row):
         lightmap, = read(self.main.data, row + 0x5A, "H")
         scale, = read(self.main.data, row + 0x60, "f")
         self.place_lightmap(obj, lightmap, scale)
+        self.instance_name(obj, "tie", index, self.count(0x9240))
 
     # UFrags (terrain).
     def terrain(self, obj, mesh, props, index, row):
@@ -294,6 +332,9 @@ class TodLevel:
             builder.triangle(*indices[k:k + 3], material, f"@{k}")
         if builder.degenerate:
             props["degenerate"] = builder.degenerate_text()
+        name = self.prototype_name("shrub", SHRUB, (offset - self.main.sections[SHRUB][0]) // 0x30)
+        if name:
+            props["source_name"] = name
         return self.add_mesh(builder, props)
 
     def shrubs(self, materials):
@@ -352,6 +393,10 @@ class TodLevel:
                     order += 1
         if not all(seen):
             raise ValueError(f"Shrub instance {seen.index(False)} is not referenced by a cluster")
+        # DEBUG.DAT's Shrub instance names follow the decoded cluster order.
+        placed = [o for o in self.scene["objects"] if o["properties"].get("rc_group") == "Shrub"]
+        for i, obj in enumerate(placed):
+            self.instance_name(obj, "shrub", i, order)
         return order
 
     # Foliage.
@@ -438,6 +483,9 @@ class TodLevel:
                 props["cards"] = f"LOD 0 corners {begin}-{end}: centre + (size x, size y, 0), two triangles per card"
         if builder.degenerate:
             props["degenerate"] = builder.degenerate_text()
+        name = self.prototype_name("foliage", FOLIAGE, (offset - self.main.sections[FOLIAGE][0]) // 0xB0)
+        if name:
+            props["source_name"] = name
         return self.add_mesh(builder, props)
 
     def foliage(self, materials):
@@ -460,6 +508,7 @@ class TodLevel:
                 "rc_group": "Foliage", "source_index": i, "model_id": f"{model:x}", "source_offset": at,
                 "source_matrix": neutral.floats(raw), "source_matrix_hex": neutral.hexbytes(self.main.data[at:at + 64])}}
             neutral.place(obj, neutral.affine(neutral.rows_from_row_vector(raw)))
+            self.instance_name(obj, "foliage", i, rows[1])
             self.place(obj, meshes[model])
         return rows[1]
 
@@ -468,3 +517,62 @@ class TodLevel:
         self.materials = materials
         self.props["rc_count_shrub"] = self.shrubs(materials)
         self.props["rc_count_foliage"] = self.foliage(materials)
+
+    # Gameplay Mobys.
+    def gameplay(self, data):
+        """Empties for the gameplay.dat Moby placements (the models are rc.actor's); returns how many."""
+        from .ighw import Resource
+        from .tod_names import class_id, name_of
+        resource = Resource(data)
+        rows = stride(resource, 0x7340, 0x48, "Gameplay Moby")
+        if rows is None:
+            return 0
+        d = resource.data
+        for i in range(rows[1]):
+            at = rows[0] + 0x48 * i
+            position = read(d, at + 0x18, "3f")
+            ax, ay, az = read(d, at + 0x24, "3f")
+            (scale,) = read(d, at + 0x30, "f")
+            (moby,) = read(d, at + 0x3C, "H")
+            props = {"rc_group": "Moby", "source_index": i, "moby_index": moby, "source_offset": at,
+                     "source_record_hex": neutral.hexbytes(d[at:at + 0x48]),
+                     "source_position": neutral.floats(position)}
+            try:
+                number = class_id(d, read(d, at)[0], f"gameplay Moby {i}")
+            except ValueError as error:
+                props["class_error"] = str(error)
+                number = None
+            if number is not None:
+                props["class_id"] = number
+                name = name_of(self.classes, number)
+                if name:
+                    props["class_name"] = name
+            # Rotation Rz(z) Ry(y) Rx(x) (ZYX Euler, radians) times the uniform scale. ASSUMPTION (Insomniac_Blender):
+            # gameplay positions are metres while main.dat is in yards, so the translation is divided by 0.9144 to
+            # stay in the scene's source units; the stored floats are kept in source_position.
+            cx, sx, cy, sy, cz, sz = math.cos(ax), math.sin(ax), math.cos(ay), math.sin(ay), math.cos(az), math.sin(az)
+            rz = [[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]]
+            ry = [[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]]
+            rx = [[1, 0, 0], [0, cx, -sx], [0, sx, cx]]
+            r = [[sum(rz[a][k] * sum(ry[k][m] * rx[m][b] for m in range(3)) for k in range(3)) for b in range(3)]
+                 for a in range(3)]
+            matrix = [[r[a][b] * scale for b in range(3)] + [position[a] / self.level.units] for a in range(3)]
+            obj = {"name": f"Moby_0_{i:05d}", "parent": 0, "properties": props}
+            neutral.place(obj, matrix + [[0.0, 0.0, 0.0, 1.0]])
+            self.instance_name(obj, "moby", i, rows[1])
+            self.scene["objects"].append(obj)
+        return rows[1]
+
+    def finish(self, materials, gameplay):
+        """Shrubs, Foliage, gameplay Mobys and names, after the shared Tie and terrain objects."""
+        self.vegetation(materials)
+        if gameplay is None:
+            self.props["rc_gameplay"] = "no gameplay.dat in the level cache"
+        else:
+            self.props["rc_count_moby"] = self.gameplay(gameplay)
+        self.name_materials()
+        if self.names is not None:
+            self.names.record(self.props)
+            self.props["rc_debug_names"] = "the player's DEBUG.DAT (option debug_dat)"
+        if self.classes is not None:
+            self.props["rc_class_names"] = "the player's game-wide DEBUG.DAT (option game_debug_dat)"
