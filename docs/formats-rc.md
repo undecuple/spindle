@@ -518,7 +518,7 @@ writer. No binary blob is copied from anywhere.
   `collision.dat` with a world and a Tie prototype (slot order, (base + delta) / 1024, a degenerate face set aside,
   materials per byte and flags, a head-flagged kMaterialID row). Must-fail controls: quantisation marker 2, a
   prototype shared by world and Tie records, non-zero reserved prototype data, a world record with a component index,
-  another profile.
+  another profile. `tests/blender_rc.py` builds the tods actor (its clips become actions and glTF animations), level (Shrubs, Foliage, the lightmap UV layer, cube faces) and collision in Blender and exports them.
 - `test_rc_hd_actors.py`: resident models in an rc1 and a dlhd engine (a three-bone chain with a degenerate triangle,
   a special texture id, a vertex with no weight and one whose weights sum to 100 with a first weight of 0, checked as
   raw byte/255 and listed in `w0_zero_vertices`; a rigid model; a model weighting a bone past the count), a

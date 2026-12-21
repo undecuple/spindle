@@ -20,6 +20,7 @@ import test_rc_actors  # noqa: E402
 import test_rc_hd_actors  # noqa: E402
 import test_rc_hd_level  # noqa: E402
 import test_rc_later_level  # noqa: E402
+import test_rc_tods  # noqa: E402
 from spindle.core import build, export, schema  # noqa: E402
 from spindle.formats import rc  # noqa: E402
 
@@ -174,4 +175,35 @@ check(len(groups) == 1, f"HD actor vertex 1 has one group ({len(groups)})")
 check(abs(groups[0].weight - 100 / 255) < 1e-4, f"HD actor raw weight kept in Blender ({groups[0].weight:.4f})")
 hd_mesh = next(m for m in doc["meshes"] if m["name"] == "Actor_5_skin")
 check(hd_mesh.get("extras", {}).get("spindle_skin_weights") == "raw", "HD actor mesh flagged raw weights")
+# Tools of Destruction (ported from Insomniac_Blender): inline Moby clips, vegetation and gameplay Mobys, collision.
+folder = source("tods")
+path = os.path.join(folder, "level_cached.psarc")
+fx.psarc(path, [("l/main.dat", test_rc_tods.tods_main()), ("l/vertices.dat", test_rc_tods.tods_vertices()),
+                ("l/textures.dat", test_rc_later_level.textures_dat())])
+objects, doc = run("tods_actor", rc.read_actor(path, {"game": "tods", "actors": "all",
+                                                      "texture_dir": os.path.join(out, "tex-tods")}))
+rig = next(o for o in objects.values() if o.type == "ARMATURE")
+actions = sorted(t.name for t in rig.animation_data.nla_tracks)
+check(actions == ["Actor_0_walk_cycle", "Actor_0_wrap"], f"tods clips become actions ({actions})")
+names = sorted(a.get("name") for a in doc.get("animations", []))
+check(names == ["Actor_0_walk_cycle", "Actor_0_wrap"], f"tods clips export as glTF animations ({names})")
+check(bpy.data.actions["Actor_0_walk_cycle"]["spindle_fps"] == 15.0, "pair-frame clip at half the rate")
+
+fx.psarc(path, [("l/main.dat", test_rc_tods.tods_main(extra=test_rc_tods.level_sections())),
+                ("l/vertices.dat", test_rc_tods.level_vertices()),
+                ("l/textures.dat", test_rc_later_level.textures_dat())])
+objects, doc = run("tods_level", rc.read_level(path, {"game": "tods", "texture_dir": os.path.join(out, "tex-tl")}))
+for prefix in ("Shrub_0_", "Foliage_0_", "Tie_0_", "Terrain_0_"):
+    check(any(n.startswith(prefix) for n in objects), f"tods level has {prefix}* objects")
+check(len(objects["Terrain_0_00000"].data.uv_layers) == 2, "tods terrain keeps its lightmap UV layer")
+check(any(i.name.startswith("Cube_0_") for i in bpy.data.images), "tods cube faces load")
+
+collision = os.path.join(folder, "collision.dat")
+with open(collision, "wb") as stream:
+    stream.write(test_rc_tods.collision_dat())
+objects, doc = run("tods_collision", rc.read_collision(collision, {"game": "tods"}))
+tie = objects["Collision_Tie_000001"]
+check(len(tie.data.polygons) == 2, f"collision prototype keeps its faces ({len(tie.data.polygons)})")
+at = tuple(tie.matrix_world.translation)
+check(close(at, (9.144, 0, 0)), f"collision Tie (10 yards) at {at} metres")
 print(f"blender rc readers: PASS ({checks} checks)")

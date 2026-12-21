@@ -530,7 +530,8 @@ class TodLevel:
             raw = read(self.main.data, at, "16f")
             obj = {"name": f"Foliage_0_{i:05d}", "parent": 0, "properties": {
                 "rc_group": "Foliage", "source_index": i, "model_id": f"{model:x}", "source_offset": at,
-                "source_matrix": neutral.floats(raw), "source_matrix_hex": neutral.hexbytes(self.main.data[at:at + 64])}}
+                "source_matrix": neutral.floats(raw),
+                "source_matrix_hex": neutral.hexbytes(self.main.data[at:at + 64])}}
             neutral.place(obj, neutral.affine(neutral.rows_from_row_vector(raw)))
             self.instance_name(obj, "foliage", i, rows[1])
             self.place(obj, meshes[model])
