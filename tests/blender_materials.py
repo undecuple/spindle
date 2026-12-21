@@ -4,8 +4,9 @@
 
 - One PNG used as an sRGB base colour and as a Non-Color normal map, in both slot orders: each image node keeps its
   own colour space, and a second import (or another scene using the same file) leaves the first materials alone.
-- alpha_compare GREATER: for every cutoff tried, the exported glTF, applied as MASK applies it (alpha >= alphaCutoff),
-  keeps exactly the bytes b with b / 255 > cutoff, and Blender's preview keeps the same bytes.
+- alpha_compare GEQUAL and GREATER: for every cutoff tried, the exported glTF, applied as MASK applies it
+  (alpha >= alphaCutoff) with the byte as a double and as a float32, keeps exactly the bytes b with b / 255 >= cutoff
+  (GEQUAL) or > cutoff (GREATER), and Blender's preview keeps the same bytes.
 
 Prints every failed check, then fails (exit 1) if there was one. Writes OUT_FOLDER/alpha.glb.
 """
@@ -119,10 +120,14 @@ check(again.get("base_color") is not None and again["base_color"].colorspace_set
       and again.get("normal") is not None and again["normal"].colorspace_settings.name == "Non-Color",
       "a repeated import gets the right colour space in each slot")
 
-# --- GREATER alpha cutoffs -----------------------------------------------------------------------------------------
-CUTOFFS = [0.5, 0.3337, 0.999, 0.0, 1 / 255, 127 / 255, 128 / 255, 254 / 255, 1.0]
-materials = [{"name": f"gt{k}", "base_color": [1, 1, 1, 1], "base_color_texture": 0, "alpha_mode": "CLIP",
-              "alpha_cutoff": c, "alpha_compare": "GREATER"} for k, c in enumerate(CUTOFFS)]
+# --- GEQUAL and GREATER alpha cutoffs ------------------------------------------------------------------------------
+CUTOFFS = {"GREATER": [0.5, 0.3337, 0.999, 0.0, 1 / 255, 127 / 255, 128 / 255, 254 / 255, 1.0],
+           "GEQUAL": [0.5, 0.3337, 0.0, 1.0, 1 / 255, 51 / 255, 102 / 255, 127 / 255, 128 / 255, 190 / 255,
+                      254 / 255]}
+PREFIX = {"GREATER": "gt", "GEQUAL": "ge"}
+materials = [{"name": f"{PREFIX[compare]}{k}", "base_color": [1, 1, 1, 1], "base_color_texture": 0,
+              "alpha_mode": "CLIP", "alpha_cutoff": c, "alpha_compare": compare}
+             for compare, cutoffs in CUTOFFS.items() for k, c in enumerate(cutoffs)]
 alpha_scene = scene("alpha", [{"name": "alpha_tex", "path": "shared.png", "colorspace": "sRGB"}], materials)
 collection = build.build(alpha_scene, out)
 glb_path = os.path.join(out, "alpha.glb")
@@ -150,8 +155,8 @@ def preview_keeps(material, alpha):
 
 
 for spec in materials:
-    cutoff, name = spec["alpha_cutoff"], spec["name"]
-    want = [b for b in range(256) if b / 255 > cutoff]
+    cutoff, name, compare = spec["alpha_cutoff"], spec["name"], spec["alpha_compare"]
+    want = [b for b in range(256) if (b / 255 > cutoff if compare == "GREATER" else b / 255 >= cutoff)]
     mat = exported.get(name, {})
     check(mat.get("alphaMode") == "MASK", f"{name} (cutoff {cutoff}): alphaMode {mat.get('alphaMode')}")
     limit = mat.get("alphaCutoff", 0.5)
@@ -166,7 +171,7 @@ for spec in materials:
     check(seen == want, f"{name} (cutoff {cutoff}): Blender preview keeps {len(seen)} bytes from {seen[:1]}, "
           f"want {len(want)} from {want[:1]}")
     extras = mat.get("extras", {}).get("spindle_alpha", {})
-    check(extras.get("compare") == "GREATER" and abs(extras.get("cutoff", -1) - cutoff) < 1e-9,
+    check(extras.get("compare") == compare and abs(extras.get("cutoff", -1) - cutoff) < 1e-9,
           f"{name}: the requested test is kept in extras ({extras})")
 
 if failures:

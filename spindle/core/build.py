@@ -198,12 +198,13 @@ def _materials(scene, images):
             recorded.append(record)
         if recorded:
             mat["spindle_textures"] = recorded
-        # Blender 4.2+ has no "clip" blend method. The preview is 1 - (alpha < cutoff), which keeps alpha >= cutoff
-        # exactly as glTF MASK and the game's GEQUAL test do, and which the glTF exporter recognises as alphaMode
-        # MASK with that cutoff. (A "Greater Than" node would also export as MASK, but its preview hides texels at
-        # exactly the cutoff: every texel of a material with cutoff 1.0.) GREATER is matched for 8-bit alpha by
-        # mask_cutoff (schema.py). When it keeps no byte (cutoff 1.0) the alpha is a constant 0: the preview shows
-        # nothing, and the exporter writes MASK with base colour alpha 0, which every glTF reader drops.
+        # Blender 4.2+ has no "clip" blend method. The preview is 1 - (alpha < limit), which keeps alpha >= limit
+        # exactly as glTF MASK does, and which the glTF exporter recognises as alphaMode MASK with that cutoff. (A
+        # "Greater Than" node would also export as MASK, but its preview hides texels at exactly the limit.) The
+        # limit is mask_cutoff (schema.py) for both GEQUAL and GREATER: half a step below the first 8-bit alpha that
+        # passes the material's test, so the preview, a float32 reader and a double reader keep the same bytes. When
+        # no byte passes (GREATER 1.0) the alpha is a constant 0: the preview shows nothing, and the exporter writes
+        # MASK with base colour alpha 0, which every glTF reader drops.
         if mode == "CLIP":
             compare = spec.get("alpha_compare", "GEQUAL")
             cutoff = spec.get("alpha_cutoff", 0.5)

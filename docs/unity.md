@@ -59,7 +59,7 @@ Universal, HDRP and Built-In render pipelines.
 | emission texture | `emissiveTexture` | yes |
 | metallic-roughness texture | `metallicRoughnessTexture` | yes |
 | occlusion and other textures | recorded only, in `extras.spindle_textures` | no |
-| alpha mode, cutoff, double-sided | `alphaMode`, `alphaCutoff` (`alpha_compare: GREATER` is already folded into the cutoff), `doubleSided` | yes |
+| alpha mode, cutoff, double-sided | `alphaMode`, `alphaCutoff` (`alpha_compare` is already folded into the cutoff), `doubleSided` | yes |
 | texture UV set, wrap, filter | `texCoord`, the sampler | UV sets 0 and 1; wrap yes; glTFast doesn't tell min and mag filters apart (min wins) |
 | depth write, blend, colour scale | `extras.spindle_depth_write`, `spindle_blend`, `spindle_color_scale` | no |
 
