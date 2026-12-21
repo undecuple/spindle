@@ -76,9 +76,10 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \
   (unverified against RSX; a reference capture settles it). The raw codes are the slot's `source` (`{"wrap_s": 0, "wrap_t": 1}` for flags 0x04), and the
   whole byte is the material's `batch_flags`. Alpha: Ties `CLIP` (RC1 alpha test GEQUAL 0xFF), Shrubs `CLIP` (GEQUAL
   0xBE), terrain opaque. The material states the game's test: `alpha_compare` `GEQUAL` with `alpha_cutoff` = ref/255
-  (1.0 for Ties, 190/255 for Shrubs; the byte is `round(alpha_cutoff * 255)`). glTF and Godot keep alpha >= cutoff, so
-  the export keeps exactly the texels the game keeps. The core's Blender preview is 1 - (alpha < cutoff), so Blender
-  keeps the same texels (every Tie texel, at 1.0); `tests/blender_rc.py` checks alpha at the reference is kept and one
+  (1.0 for Ties, 190/255 for Shrubs; the byte is `round(alpha_cutoff * 255)`). glTF and Godot keep alpha >=
+  `alphaCutoff`, which the export writes half a step below the reference byte (254.5/255 for Ties, 189.5/255 for
+  Shrubs; see [core.md](core.md#alpha-cutoff)), so the export keeps exactly the texels the game keeps, in float32 or
+  double. The core's Blender preview is 1 - (alpha < that cutoff), so Blender keeps the same texels (every Tie texel, at 1.0); `tests/blender_rc.py` checks alpha at the reference is kept and one
   8-bit step below is dropped. ASSUMPTION: the RC1 alpha references hold for rc2, rc3 and dlhd. Not represented: RC1 draws Ties a second
   time (`func_0055AF80`) for the translucent remainder with blending (ASSUMPTION from the PPU notes), so partly
   transparent Tie texels are dropped by the single CLIP material. `depth_write` is the texture entry's byte +0x20 ==
@@ -554,7 +555,7 @@ writer. No binary blob is copied from anywhere.
 - `blender_rc.py` (run by `tests/run.sh` after the core round trip and the tools test, inside `nix develop ./nix`):
   builds four of those synthetic scenes in Blender with the core and exports them as GLB. Checks Tie instancing,
   positions after the axis and unit conversion (qfb yards to metres, back to Y-up in glTF), DDS and PNG textures
-  loading, the `MASK` export of Tie and Shrub materials with `GEQUAL` and cutoff ref/255, the samplers' wrap (Tie
+  loading, the `MASK` export of Tie and Shrub materials with `GEQUAL` ref/255 (half a step below the reference byte), the samplers' wrap (Tie
   `MIRROR`, Shrub `CLAMP`) and the raw wrap codes in the material extras, mesh and material properties as custom
   properties and extras, depth write and the Moby blend in the material extras, terrain colours kept linear with
   `color_scale` 2.0 in the mesh extras, the actor armatures, bone parents and vertex groups, and the rigid HD model.

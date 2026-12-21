@@ -194,22 +194,30 @@ conversion would make this workaround correct twice.
 ## Alpha cutoff
 
 glTF's `MASK` keeps a texel when its alpha is at least `alphaCutoff`. A material's `alpha_compare` says which test
-the source uses:
-- **`GEQUAL`** (the default) is `MASK`'s own rule: `alphaCutoff` is `alpha_cutoff` as given.
-- **`GREATER`** keeps alpha strictly above `alpha_cutoff`. `MASK` can match that exactly only for 8-bit alpha, where
-  byte `b` is alpha `b / 255`. With `first`, the smallest byte where `first / 255 > alpha_cutoff`, the exported
-  `alphaCutoff` is `(first - 0.5) / 255`, half a step below `first`. Exactly the bytes `first` to 255 pass, whether
-  a reader compares in float32 or in double: Blender stores the cutoff as float32, so a cutoff of exactly
-  `first / 255` would land slightly above it and drop byte `first` in a double comparison. Examples: cutoff 0.5
-  keeps bytes 128 to 255 (`alphaCutoff` 0.5); cutoff 0.3337 keeps 86 to 255 (0.33529...); a byte-aligned cutoff
-  `k / 255` keeps `k + 1` to 255; cutoff 0 keeps 1 to 255.
+the source uses: **`GEQUAL`** (the default) keeps alpha at or above `alpha_cutoff`, `MASK`'s own rule, and
+**`GREATER`** keeps alpha strictly above it. Both are exported exactly for 8-bit alpha, where byte `b` is alpha
+`b / 255`. With `first`, the smallest byte that passes the test (`first / 255 >= alpha_cutoff` for `GEQUAL`,
+`first / 255 > alpha_cutoff` for `GREATER`), the exported `alphaCutoff` is `(first - 0.5) / 255`, half a step below
+`first`. Exactly the bytes `first` to 255 pass, whether a reader compares in float32 or in double.
+
+The cutoff itself isn't exported, even for `GEQUAL`: Blender stores it as float32, the exporter writes that value,
+and float32(`k / 255`) is slightly above `k / 255` for every byte `k` from 1 to 254. A reader comparing in double
+would then drop byte `k` at a cutoff of exactly `k / 255`; a GPU, comparing in float32, would keep it.
+
+Examples:
+- **`GEQUAL`:** cutoff 0.5 keeps bytes 128 to 255 (`alphaCutoff` 0.5, which is 127.5 / 255); a byte-aligned cutoff
+  `k / 255` keeps `k` to 255 (190 / 255 gives 0.74314..., 0.4 gives 0.39804...); cutoff 0.3337 keeps 86 to 255
+  (0.33529...); cutoff 1.0 keeps 255 only (0.99804...); cutoff 0 keeps every byte, and `alphaCutoff` is 0 rather than
+  half a step below it, since glTF requires `alphaCutoff` >= 0.
+- **`GREATER`:** cutoff 0.5 keeps bytes 128 to 255 (`alphaCutoff` 0.5); cutoff 0.3337 keeps 86 to 255 (0.33529...);
+  a byte-aligned cutoff `k / 255` keeps `k + 1` to 255; cutoff 0 keeps 1 to 255.
 - **`GREATER` with cutoff 1.0** keeps nothing, since no alpha is above 1. The material's alpha becomes a constant 0,
   so Blender's preview shows nothing and the glTF has `alphaMode: MASK` with base colour alpha 0, which every reader
   drops, rather than a cutoff above 1 that a reader might clamp.
 
 `mask_cutoff(compare, cutoff)` in `schema.py` computes this, and `extras.spindle_alpha` keeps the requested test and
 cutoff for the port. Alpha that isn't 8-bit (a float texture, or a constant base colour alpha between two byte
-values) can pass `GREATER` differently by up to half a step.
+values) can pass either test differently by up to half a step: with `GEQUAL` 0.4, alpha 0.399 passes.
 
 ## Extensions for real formats
 
@@ -220,7 +228,7 @@ These fields came from the first readers' needs. All are optional, and the defau
 | material `textures` | One image node per slot. `base_color`, `normal`, `emission` and `metallic_roughness` are connected; `occlusion` and `other` are recorded only. | A texture per connected slot with its UV set (`texCoord`), wrap and filter. All slots, raw `source` values included, in `extras.spindle_textures` |
 | slot `wrap_s`, `wrap_t` | `REPEAT`, `CLAMP` or `MIRROR`. Equal values use the image node's extension. Different values use the per-axis node chain the exporter recognises. | Sampler `wrapS` / `wrapT` |
 | slot `filter` | `NEAREST` sets the node to Closest | `magFilter` 9728 |
-| material `alpha_compare` | `GEQUAL` (the default) is glTF's own rule. `GREATER` is exact for 8-bit alpha: see [Alpha cutoff](#alpha-cutoff). | `alphaCutoff` (or base colour alpha 0 when nothing passes), and the request in `extras.spindle_alpha` |
+| material `alpha_compare` | `GEQUAL` (the default) is glTF's own rule; `GREATER` keeps alpha above the cutoff. Both are exact for 8-bit alpha: see [Alpha cutoff](#alpha-cutoff). | `alphaCutoff` (or base colour alpha 0 when nothing passes), and the request in `extras.spindle_alpha` |
 | material `depth_write`, `blend` | Kept as given, raw values included | `extras.spindle_depth_write`, `extras.spindle_blend` |
 | mesh `color_space` | `sRGB` colours are converted to linear | `COLOR_0` (linear) |
 | mesh `color_scale` | Kept | `extras.spindle_color_scale` on the mesh |

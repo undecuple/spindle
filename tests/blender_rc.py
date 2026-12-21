@@ -96,18 +96,21 @@ images = [i for i in bpy.data.images if i.filepath.endswith(".dds")]
 check(images and all(tuple(i.size) == (4, 4) for i in images), "DDS textures load at 4x4")
 materials = {m["name"]: m for m in doc["materials"]}
 check(materials["Texture_0000_Tie_5a"].get("alphaMode") == "MASK", "Tie material exports as MASK")
-# The game's GEQUAL test: glTF and Godot keep alpha >= alphaCutoff, so the cutoff is the reference itself.
+# The game's GEQUAL test: glTF and Godot keep alpha >= alphaCutoff, exported half a step below the reference byte,
+# so the reference passes and the byte below fails whether a reader compares in float32 or in double.
 for name, ref in (("Texture_0000_Tie_5a", 255), ("Texture_0001_Shrub_0f", 190)):
-    check(abs(materials[name].get("alphaCutoff", 0.5) - ref / 255) < 1e-6, f"glTF {name} alphaCutoff {ref}/255")
+    limit = materials[name].get("alphaCutoff", 0.5)
+    check(abs(limit - (ref - 0.5) / 255) < 1e-6, f"glTF {name} alphaCutoff {limit}, want ({ref} - 0.5)/255")
+    check(ref / 255 >= limit > (ref - 1) / 255, f"glTF {name} keeps byte {ref} and drops {ref - 1}")
     check(materials[name].get("extras", {}).get("spindle_alpha", {}).get("compare") == "GEQUAL", f"{name} GEQUAL")
 # Blender's preview keeps the same texels as the game's GEQUAL test: alpha at the reference is kept (every Tie texel,
 # at cutoff 1.0), one 8-bit step below is not.
 for name, ref in (("Texture_0000_Tie_5a", 255), ("Texture_0001_Shrub_0f", 190)):
     mat = bpy.data.materials[name]
     limit = next(n for n in mat.node_tree.nodes if n.type == "MATH" and n.operation == "LESS_THAN").inputs[1]
-    check(abs(limit.default_value - ref / 255) < 1e-6, f"{name} preview cutoff {ref}/255")
-    check(preview_alpha(mat, limit.default_value) == 1.0, f"{name}: preview keeps alpha {ref}/255")
-    check(preview_alpha(mat, limit.default_value - 1 / 255) == 0.0, f"{name}: preview drops alpha {ref - 1}/255")
+    check(abs(limit.default_value - (ref - 0.5) / 255) < 1e-6, f"{name} preview cutoff ({ref} - 0.5)/255")
+    check(preview_alpha(mat, ref / 255) == 1.0, f"{name}: preview keeps alpha {ref}/255")
+    check(preview_alpha(mat, (ref - 1) / 255) == 0.0, f"{name}: preview drops alpha {ref - 1}/255")
 check(objects["Terrain_0000"].data.color_attributes.get("Color") is not None, "terrain colours")
 # Linear colours stay as given (8/255 is not decoded from sRGB); the game's x2 is the mesh's colour scale.
 colour = objects["Terrain_0000"].data.color_attributes["Color"].data[0].color

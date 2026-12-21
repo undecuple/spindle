@@ -151,14 +151,14 @@ s = sampler(emissive)
 check(s.get("wrapS", 10497) == WRAP["REPEAT"] and s.get("wrapT") == WRAP["MIRROR"], f"per-axis wrap {s}")
 check(s.get("magFilter") == 9728, f"nearest filter {s}")
 check(len(materials["checker"]["extras"]["spindle_textures"]) == 3, "all slots in material extras")
-# Blender's preview keeps what the export keeps: GEQUAL keeps alpha at the cutoff, GREATER only one 8-bit step above.
-for name, keep, drop in (("cutout", 0.4, 0.4 - 1 / 255), ("cutout_gt", 0.4 + 1 / 255, 0.4)):
+# Blender's preview keeps what the export keeps: GEQUAL 0.4 keeps byte 102 (0.4 itself) and drops 101, GREATER 0.4
+# drops 102 and keeps 103.
+for name, first in (("cutout", 102), ("cutout_gt", 103)):
     mat = bpy.data.materials[name]
-    limit = next(n for n in mat.node_tree.nodes if n.type == "MATH" and n.operation == "LESS_THAN").inputs[1]
-    keep = limit.default_value if abs(keep - limit.default_value) < 1e-6 else keep
-    check(preview_alpha(mat, keep) == 1.0 and preview_alpha(mat, drop - 1e-6) == 0.0, f"{name} preview cut")
-    check(name != "cutout" or preview_alpha(mat, limit.default_value) == 1.0, "GEQUAL keeps alpha at the cutoff")
-    check(name != "cutout_gt" or preview_alpha(mat, 0.4) == 0.0, "GREATER drops alpha at the cutoff")
+    check(preview_alpha(mat, first / 255) == 1.0 and preview_alpha(mat, (first - 1) / 255) == 0.0,
+          f"{name} preview keeps bytes {first} to 255")
+check(preview_alpha(bpy.data.materials["cutout"], 0.4) == 1.0, "GEQUAL keeps alpha at the cutoff")
+check(preview_alpha(bpy.data.materials["cutout_gt"], 0.4) == 0.0, "GREATER drops alpha at the cutoff")
 gt = materials["cutout_gt"]
 check(gt.get("alphaMode") == "MASK" and abs(gt.get("alphaCutoff") - schema.mask_cutoff("GREATER", 0.4)) < 1e-6,
       f"GREATER exported as half a step below the first byte above the cutoff ({gt.get('alphaCutoff')})")
@@ -227,7 +227,10 @@ check(not [n for n in os.listdir(out) if ".spindle-new-" in n], "no temporary si
 check("baseColorTexture" in materials["checker"]["pbrMetallicRoughness"], "checker has its texture")
 check(close(materials["red"]["pbrMetallicRoughness"]["baseColorFactor"], (0.8, 0.1, 0.1, 1)), "red colour")
 check(materials["cutout"].get("alphaMode") == "MASK", f"cutout alphaMode {materials['cutout'].get('alphaMode')}")
-check(abs(materials["cutout"].get("alphaCutoff", 0.5) - 0.4) < 1e-4, "cutout alphaCutoff")
+# GEQUAL 0.4 is exported half a step below byte 102 (0.4 itself), so a double reader keeps byte 102 too.
+cutout_limit = materials["cutout"].get("alphaCutoff", 0.5)
+check(abs(cutout_limit - schema.mask_cutoff("GEQUAL", 0.4)) < 1e-6 and 102 / 255 >= cutout_limit > 101 / 255,
+      f"cutout alphaCutoff {cutout_limit}")
 check(materials["cutout"].get("doubleSided") is True, "cutout is double-sided")
 check(nodes["crate.0"].get("extras", {}).get("kind") == "crate", "extras carry custom properties")
 # glTF is Y-up again: crate.1 back at the source position (0, 0.5, -2).
