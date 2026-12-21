@@ -9,7 +9,8 @@
 #
 # Changes for Spindle: standard library only; the values go raw into the root object's properties (the schema has no
 # lights, fog or world), with the plausibility checks recorded rather than fatal; cubemap faces are written to the
-# texture folder as PNG and listed, not resampled into a Blender world.
+# texture folder as PNG and listed, not resampled into a Blender world; a cube that cannot be read is recorded as
+# cubemap.<i>.error and skipped, the other cubes still read (Insomniac_Blender skips all cubemaps with a warning).
 """Tools of Destruction level fog, bloom, global lighting and environment cubemaps (main.dat). See docs/formats-rc.md.
 
 0x7100 holds one 0xF0 fog record (colour +0x40, near/far/amount +0x4C, bloom enabled +0x70, bloom mip weight and
@@ -21,9 +22,9 @@ textures.dat. ReLunacy published these layouts, as Insomniac_Blender notes.
 """
 import math
 
-from . import neutral
+from . import MALFORMED, neutral
 from .binary import read
-from .tod_level import descriptor_image
+from .tod_level import descriptor_image, reason
 
 FOG, LIGHTING, CUBES, RESIDENT = 0x7100, 0x8B00, 0x5920, 0x9650
 FACES = ("px", "nx", "py", "ny", "pz", "nz")       # +X, -X, +Y, -Y, +Z, -Z (OpenGL cube-map order)
@@ -69,21 +70,32 @@ def environment(main, props):
             props[f"environment.light{i}_direction"] = neutral.floats(read(d, light + 0x50 + 0x10 * i, "3f"))
 
 
+MIP_BYTES = {1: 1, 2: 2, 3: 2, 4: 2, 5: 4, 11: 2}  # bytes per texel of the uncompressed later-game codes
+BLOCK_BYTES = {6: 8, 7: 16, 8: 16}                  # bytes per 4x4 block of DXT1, DXT3, DXT5
+
+
 def mip_size(code, size):
-    if code in (6,):
-        return max(1, (size + 3) // 4) ** 2 * 8
-    if code in (7, 8):
-        return max(1, (size + 3) // 4) ** 2 * 16
-    return size * size * (4 if code == 5 else 1 if code == 1 else 2)
+    """Bytes of one size x size mip of the later-game format code, or None for a code with no known size."""
+    if code in BLOCK_BYTES:
+        return max(1, (size + 3) // 4) ** 2 * BLOCK_BYTES[code]
+    if code in MIP_BYTES:
+        return size * size * MIP_BYTES[code]
+    return None
 
 
 def face_stride(code, size, mips):
-    total = sum(mip_size(code, max(1, size >> level)) for level in range(mips))
-    return (total + 0x7F) & ~0x7F
+    """Bytes from one face to the next (the face's mip chain padded to 128), or None for an unknown format code."""
+    sizes = [mip_size(code, max(1, size >> level)) for level in range(mips)]
+    if None in sizes:
+        return None
+    return (sum(sizes) + 0x7F) & ~0x7F
 
 
 def cubemaps(main, pixels, scene, folder, props):
-    """Write each cube's six top-mip faces as textures (Non-Color: alpha is a shared HDR exponent); returns count."""
+    """Write each cube's six top-mip faces as textures (Non-Color: alpha is a shared HDR exponent); returns count.
+
+    A descriptor stride other than 0x20 is a ValueError; one cube that cannot be read is recorded and skipped.
+    """
     if CUBES not in main.sections:
         return 0
     start, count, width = main.sections[CUBES]
@@ -91,43 +103,58 @@ def cubemaps(main, pixels, scene, folder, props):
         raise ValueError(f"Cubemap descriptor stride is {width:#x}; expected 0x20")
     written = 0
     for i in range(count):
-        p = start + 0x20 * i
-        offset, mips, word = read(main.data, p, "IHH")
-        size, other = read(main.data, p + 0x18, "HH")
-        key = f"cubemap.{i}"
-        props[f"{key}.entry"] = neutral.hexbytes(main.data[p:p + 0x20])
-        if not word >> 2 & 1:
-            raise ValueError(f"Cubemap {i} descriptor lacks the cube bit")
-        if size != other or not 0 < size <= MAX_CUBE:
-            raise ValueError(f"Cubemap {i} is not a square face ({size}x{other})")
-        gcm, location, offset = (word >> 8) & ~0x40, word & 3, offset & 0x7FFFFFFF
-        props[f"{key}.format"] = gcm
-        stride = face_stride(gcm & 0x0F, size, max(1, mips))
-        if location == 2:
-            if RESIDENT not in main.sections:
-                raise ValueError(f"Cubemap {i} is in main memory but section {RESIDENT:x} is missing")
-            base, n, w = main.sections[RESIDENT]
-            if offset + 6 * stride > n * w:
-                raise ValueError(f"Cubemap {i} overruns section {RESIDENT:x}")
-            data, at = main.data, base + offset
-        elif location == 1:
-            data, at = pixels, offset
-        else:
-            props[f"{key}.unsupported_location"] = location
+        try:
+            faces = cube(main, pixels, i, props)
+        except (ValueError, *MALFORMED) as error:
+            props[f"cubemap.{i}.error"] = reason(error)
             continue
-        faces = []
-        for face, label in enumerate(FACES):
-            image = descriptor_image(data, at + face * stride, gcm, size, size)
-            if image is None:
-                props[f"{key}.unsupported_format"] = gcm
-                faces = None
-                break
-            kind, payload = image
+        if faces is None:
+            continue
+        names = []
+        for label, (kind, payload) in zip(FACES, faces):
             name = f"Cube_{i}_{label}"
             scene["textures"].append({"name": name, "path": folder.write(f"{name}.{kind}", payload),
                                       "colorspace": "Non-Color"})
-            faces.append(name)
-        if faces:
-            props[f"{key}.faces"] = " ".join(faces)
-            written += 1
+            names.append(name)
+        props[f"cubemap.{i}.faces"] = " ".join(names)
+        written += 1
     return written
+
+
+def cube(main, pixels, i, props):
+    """The six decoded faces [(kind, bytes)] of cube i, or None when its format or location is not supported."""
+    p = main.sections[CUBES][0] + 0x20 * i
+    offset, mips, word = read(main.data, p, "IHH")
+    size, other = read(main.data, p + 0x18, "HH")
+    key = f"cubemap.{i}"
+    props[f"{key}.entry"] = neutral.hexbytes(main.data[p:p + 0x20])
+    if not word >> 2 & 1:
+        raise ValueError(f"Cubemap {i} descriptor lacks the cube bit")
+    if size != other or not 0 < size <= MAX_CUBE:
+        raise ValueError(f"Cubemap {i} is not a square face ({size}x{other})")
+    gcm, location, offset = (word >> 8) & ~0x40, word & 3, offset & 0x7FFFFFFF
+    props[f"{key}.format"] = gcm
+    stride = face_stride(gcm & 0x0F, size, max(1, mips))
+    if stride is None:
+        props[f"{key}.unsupported_format"] = gcm
+        return None
+    if location == 2:
+        if RESIDENT not in main.sections:
+            raise ValueError(f"Cubemap {i} is in main memory but section {RESIDENT:x} is missing")
+        base, n, w = main.sections[RESIDENT]
+        if offset + 6 * stride > n * w:
+            raise ValueError(f"Cubemap {i} overruns section {RESIDENT:x}")
+        data, at = main.data, base + offset
+    elif location == 1:
+        data, at = pixels, offset
+    else:
+        props[f"{key}.unsupported_location"] = location
+        return None
+    faces = []
+    for face in range(len(FACES)):
+        image = descriptor_image(data, at + face * stride, gcm, size, size)
+        if image is None:
+            props[f"{key}.unsupported_format"] = gcm
+            return None
+        faces.append(image)
+    return faces

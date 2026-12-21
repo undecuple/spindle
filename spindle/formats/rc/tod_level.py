@@ -13,7 +13,9 @@
 #
 # Changes for Spindle: standard library only; source units kept (yards; Insomniac_Blender converts to metres); values
 # the schema has no field for are kept raw in properties; lightmap textures are written to the texture folder and
-# listed, not composited (no Blender node graphs or drivers); a malformed record raises ValueError.
+# listed, not composited (no Blender node graphs or drivers); a malformed optional part (UV animations, the lightmap
+# pool or one lightmap, Shrubs, Foliage, cubemaps, gameplay Mobys) is recorded as <part>.error on the root and
+# skipped, as Insomniac_Blender warns and skips, so the Ties and terrain still import.
 """Tools of Destruction additions to rc.level (main.dat of level_cached.psarc). See docs/formats-rc.md.
 
 - Baked lightmaps: the 0x5400 pool of 0x20-byte texture descriptors (light colour; 0x5410 holds the direction pool,
@@ -29,7 +31,7 @@
 """
 import math
 
-from . import neutral
+from . import MALFORMED, neutral
 from .binary import read
 from .textures import compressed_dds, png, swizzled_rgba
 
@@ -42,6 +44,11 @@ SHRUB, SHRUB_PLACEMENTS, FOLIAGE, FOLIAGE_PLACEMENTS = 0xB100, 0x9540, 0xA200, 0
 MAX_SHRUB_CLASSES = 32
 MAX_INSTANCES = 1_000_000
 MAX_INDICES = 10_000_000
+
+
+def reason(error):
+    """The text recorded for a malformed optional part: a ValueError's message, or the low-level error named."""
+    return str(error) if isinstance(error, ValueError) else f"unreadable: {type(error).__name__} {error}"
 
 
 def cross(a, b):
@@ -153,11 +160,27 @@ class TodLevel:
         self.names, self.classes = names, classes
         self.props = root["properties"]
         self.main = level.zones[0]
-        self.uv = uv_animations(self.main)
+        self.uv = self.optional("uv_animations", lambda: uv_animations(self.main),
+                                {"ufrag": {}, "tie": {}, "moby": {}})
         self.lightmap_textures = {}
         self.pool = self.main.sections.get(0x5400)
         if self.pool and self.pool[2] != 0x20:
-            raise ValueError(f"Lightmap record stride is {self.pool[2]:#x}; expected 0x20")
+            self.props["lightmaps.error"] = f"Lightmap record stride is {self.pool[2]:#x}; expected 0x20"
+            self.pool = None
+
+    def optional(self, part, read_part, fallback=None):
+        """read_part()'s result, or fallback with <part>.error on the root when the part is malformed.
+
+        Objects and meshes the part added before the error are removed; materials and textures stay (they are shared
+        through the material caches and are valid on their own).
+        """
+        mark = (len(self.scene["objects"]), len(self.scene["meshes"]))
+        try:
+            return read_part()
+        except (ValueError, *MALFORMED) as error:
+            del self.scene["objects"][mark[0]:], self.scene["meshes"][mark[1]:]
+            self.props[f"{part}.error"] = reason(error)
+            return fallback
 
     # DEBUG.DAT names (only tables whose count equals the records decoded).
     def count(self, kind):
@@ -192,31 +215,38 @@ class TodLevel:
     # Lightmaps.
     def lightmap(self, index):
         """Name of the scene texture holding pool entry index (written once), or None when it cannot be decoded."""
-        if index in self.lightmap_textures:
-            return self.lightmap_textures[index]
-        name = None
+        if index not in self.lightmap_textures:
+            self.lightmap_textures[index] = self.lightmap_texture(index)
+        return self.lightmap_textures[index]
+
+    def lightmap_texture(self, index):
+        if self.pool is None and "lightmaps.error" in self.props:
+            return None                                     # the pool is unreadable: the index alone is kept
         if self.pool is None or index >= self.pool[1]:
             self.props[f"lightmap.{index}.missing"] = True
-        else:
-            p = self.pool[0] + index * 0x20
-            offset, mips, word = read(self.main.data, p, "IHH")
-            w, h = read(self.main.data, p + 0x18, "HH")
-            gcm = (word >> 8) & ~0x40
-            key = f"lightmap.{index}"
-            self.props[f"{key}.entry"] = bytes(self.main.data[p:p + 0x20]).hex()
-            self.props[f"{key}.format"] = gcm
-            if word & 3 != LOCAL:
-                self.props[f"{key}.not_local"] = True       # payload in main memory: not located
-            else:
-                image = descriptor_image(self.level.pixels, offset & 0x7FFFFFFF, gcm, w, h)
-                if image is None:
-                    self.props[f"{key}.unsupported_format"] = gcm
-                else:
-                    kind, payload = image
-                    name = f"LM_{index:04d}"
-                    path = self.folder.write(f"{name}.{kind}", payload)
-                    self.scene["textures"].append({"name": name, "path": path, "colorspace": "sRGB"})
-        self.lightmap_textures[index] = name
+            return None
+        p = self.pool[0] + index * 0x20
+        offset, mips, word = read(self.main.data, p, "IHH")
+        w, h = read(self.main.data, p + 0x18, "HH")
+        gcm = (word >> 8) & ~0x40
+        key = f"lightmap.{index}"
+        self.props[f"{key}.entry"] = bytes(self.main.data[p:p + 0x20]).hex()
+        self.props[f"{key}.format"] = gcm
+        if word & 3 != LOCAL:
+            self.props[f"{key}.not_local"] = True           # payload in main memory: not located
+            return None
+        try:
+            image = descriptor_image(self.level.pixels, offset & 0x7FFFFFFF, gcm, w, h)
+        except (ValueError, *MALFORMED) as error:
+            self.props[f"{key}.error"] = reason(error)       # one undecodable lightmap: recorded, not fatal
+            return None
+        if image is None:
+            self.props[f"{key}.unsupported_format"] = gcm
+            return None
+        kind, payload = image
+        name = f"LM_{index:04d}"
+        path = self.folder.write(f"{name}.{kind}", payload)
+        self.scene["textures"].append({"name": name, "path": path, "colorspace": "sRGB"})
         return name
 
     def place_lightmap(self, obj, index, scale=None):
@@ -540,8 +570,8 @@ class TodLevel:
     def vegetation(self, materials):
         """Shrubs and Foliage with their placements, counted on the root."""
         self.materials = materials
-        self.props["rc_count_shrub"] = self.shrubs(materials)
-        self.props["rc_count_foliage"] = self.foliage(materials)
+        self.props["rc_count_shrub"] = self.optional("shrub", lambda: self.shrubs(materials), 0)
+        self.props["rc_count_foliage"] = self.optional("foliage", lambda: self.foliage(materials), 0)
 
     # Gameplay Mobys.
     def gameplay(self, data):
@@ -594,11 +624,12 @@ class TodLevel:
         self.vegetation(materials)
         # TODO(schema): lights, fog, world. Kept raw on the root; cube faces written and listed.
         environment(self.main, self.props)
-        self.props["rc_count_cubemap"] = cubemaps(self.main, self.level.pixels, self.scene, self.folder, self.props)
+        self.props["rc_count_cubemap"] = self.optional(
+            "cubemap", lambda: cubemaps(self.main, self.level.pixels, self.scene, self.folder, self.props), 0)
         if gameplay is None:
             self.props["rc_gameplay"] = "no gameplay.dat in the level cache"
         else:
-            self.props["rc_count_moby"] = self.gameplay(gameplay)
+            self.props["rc_count_moby"] = self.optional("gameplay", lambda: self.gameplay(gameplay), 0)
         self.name_materials()
         if self.names is not None:
             self.names.record(self.props)

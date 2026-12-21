@@ -105,7 +105,12 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \
 - **Textures:** DXT (formats 6, 7, 8) as DDS; swizzled ARGB8, RGB565, ARGB4444 and two-channel 8-bit (5, 4, 3, 11)
   unswizzled to PNG. Named `T_<id as 8 hex digits>_color` or `_data` (files prefixed with the source tag).
 
-- **Tools of Destruction additions** (`tod_level.py`, ported from Insomniac_Blender):
+- **Tools of Destruction additions** (`tod_level.py`, ported from Insomniac_Blender). Each is optional: a malformed
+  part (UV animations, the lightmap pool, Shrubs, Foliage, environment cubemaps, gameplay Mobys) is recorded on the
+  root as `<part>.error` (`uv_animations`, `lightmaps`, `shrub`, `foliage`, `cubemap`, `gameplay`) and skipped, with
+  the objects and meshes it had added removed, so the Ties and terrain still import (Insomniac_Blender warns and
+  skips UV animations and cubemaps in the same way). One lightmap or one cube that cannot be decoded is recorded as
+  `lightmap.<i>.error` or `cubemap.<i>.error` and the others still read.
   - **Baked lightmaps.** The 0x5400 pool holds 0x20-byte texture descriptors of baked light colour (format word
     +0x06: GCM byte in the high byte, location in the low two bits, 1 = textures.dat). A Tie placement's u16 at +0x5A
     and a UFrag's at +0x4E index it (0xFFFF: unlit); the object records `lightmap_index` (and a Tie its raw +0x60
@@ -113,7 +118,8 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \
     `LM_<index>` (DXT as DDS, ARGB8/RGB565/ARGB4444/G8B8 as PNG, swizzled or linear) and listed in the scene's
     textures; the object names it in `lightmap_texture` (`TODO(schema): lightmaps`: no per-object texture binding, so
     nothing composites it). An entry that is not in textures.dat or not decodable is recorded on the root
-    (`lightmap.<i>.not_local`, `.unsupported_format`), with its 32-byte `entry` and `format`.
+    (`lightmap.<i>.not_local`, `.unsupported_format`, `.error`), with its 32-byte `entry` and `format`. With a pool
+    stride other than 0x20 (`lightmaps.error`) the objects keep only `lightmap_index`.
   - **Lightmap UVs** become the mesh's UV layer 1 (v flipped like layer 0): a UFrag's half2 at vertex +0x0C; a Tie
     mesh's half2 stream after the Tie's vertex block (header +0x14 plus the largest (first + count) x 0x14 of its
     meshes, plus the mesh's +0x06 index x 4), present when the mesh's +0x0E byte is set. As in Insomniac_Blender,
@@ -133,7 +139,7 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \
     +0x20; the third row is their cross product. Objects are `Shrub_0_<n>` in decoded cluster order (the order of
     `DEBUG.DAT`'s Shrub instance names), with `shrub_class`, `cluster`, `source_instance`, `source_offset` and the
     64 instance bytes (`source_instance_hex`). Ranges out of bounds, a mask that disagrees with the ranges, an
-    instance used twice or never, or a non-finite transform is an error.
+    instance used twice or never, or a non-finite transform is `shrub.error`.
   - **Foliage.** 0xA200 holds 0xB0-byte descriptors: texture ordinal in the 0x5200 table (+0x08), branch vertices
     (+0x18) up to the card corners (+0x40), four branch LODs (u32 index offset, u16 count) at +0x20, card centres
     (+0x44), the used card-LOD count (+0x48) and five card LOD ranges (u16 begin, u16 end, f32 threshold) at +0x50.
@@ -143,8 +149,8 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \
     Insomniac_Blender does (the cards face the camera in game; that is not reproduced). The other LODs stay raw in
     the mesh's `branch_lods` and `card_lods`. The material `Foliage_T<ordinal>` is the ordinal's texture, `CLIP` at
     0.5 (ASSUMPTION: no game alpha reference is known) and double-sided. Placements are 0xE0-byte rows of 0x9340: a
-    row-vector matrix at +0x00 and the descriptor pointer at +0xC4 (an unknown descriptor is an error). Objects are
-    `Foliage_0_<n>` with the matrix kept as for Ties.
+    row-vector matrix at +0x00 and the descriptor pointer at +0xC4 (an unknown descriptor is `foliage.error`).
+    Objects are `Foliage_0_<n>` with the matrix kept as for Ties.
   - **Shader constants** (`shader_constants`): besides the raw record, tods materials record the Tie use bits
     (+0x10: 0x01 parallax, 0x02 packed, 0x04 cube reflection, 0x08 normal map, 0x10 detail map) as `tod_use_bits`,
     the control bytes +0x12..+0x13, constant group 1 (+0x30), the reflection tint (+0x40), the parallax scale and
@@ -168,7 +174,10 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \
     relative to section 0x9650 (location 2) or in textures.dat (location 1). The top mip of each face is written as
     `Cube_<i>_<px|nx|py|ny|pz|nz>` (Non-Color: the cubes are HDR, RGB a tint and alpha a shared exponent whose scale
     is not known) and listed on the root (`cubemap.<i>.faces`, `.entry`, `.format`). A UFrag's byte +0x59 selects
-    one (`cubemap_index`). A descriptor without the cube bit, a face that is not square or an overrun is an error.
+    one (`cubemap_index`). A descriptor without the cube bit, a face that is not square or an overrun is
+    `cubemap.<i>.error` (that cube is skipped; a descriptor stride other than 0x20 is `cubemap.error`). A format code
+    with no known texel size (not 1-8 or 11) has no face stride and is `cubemap.<i>.unsupported_format`, before any
+    overrun check.
   - **Gameplay Mobys.** When the cache holds `gameplay.dat`, each 0x48-byte row of its 0x7340 section becomes an
     empty `Moby_0_<n>` (the models are `rc.actor`'s; `moby_index` is the 0xD100 row, `rc.actor`'s `id`): position
     +0x18, ZYX Euler rotation +0x24 (radians, Rz Ry Rx), uniform scale +0x30, Moby index +0x3C. ASSUMPTION (from
@@ -376,13 +385,14 @@ level; every placed object is its child), because the schema's textures have no 
 | collision mesh | `source`, `surface_flags`, `material_ids`, `degenerate` | prototype fields; per face, in source order, the flags and material bytes; faces set aside |
 | collision material | `collision_material_id`, `surface_flags`, `no_wall_jump`, `collision_material_name` | the face class the material stands for |
 | tods root | `environment.*` | fog and lighting records (hex) and their decoded values, `environment.fog_implausible`, `environment.error` |
-| tods root | `rc_count_cubemap`, `cubemap.<i>.faces`, `.entry`, `.format`, `.unsupported_format`, `.unsupported_location` | cubes written, their face textures, the descriptor and GCM format |
+| tods root | `rc_count_cubemap`, `cubemap.<i>.faces`, `.entry`, `.format`, `.unsupported_format`, `.unsupported_location`, `.error` | cubes written, their face textures, the descriptor and GCM format, why a cube was skipped |
 | tods Terrain object | `cubemap_index` | UFrag +0x59, the cube it uses |
 | tods root | `rc_count_shrub`, `rc_count_foliage`, `rc_count_moby`, `rc_gameplay` | placements read; why there are no gameplay Mobys |
 | tods Moby object | `rc_group` (`Moby`), `source_index`, `moby_index`, `source_offset`, `source_record_hex`, `source_position`, `class_id`, `class_name`, `class_error` | gameplay.dat row, 0xD100 Moby row, row offset and bytes, stored position (metres), class number and name, or why the class block was not read |
 | tods objects, meshes, materials | `source_name`, `source_guid`, `source_zone`, `source_texture_paths` | names from the player's DEBUG.DAT |
 | tods root | `rc_debug_names`, `rc_class_names`, `debug_names.<table>.mismatch` | which name files were read; tables not used |
-| tods root | `lightmap.<i>.entry`, `.format`, `.not_local`, `.unsupported_format`, `.missing` | pool entries used: the 32 bytes, GCM format byte, and why one has no texture |
+| tods root | `lightmap.<i>.entry`, `.format`, `.not_local`, `.unsupported_format`, `.missing`, `.error` | pool entries used: the 32 bytes, GCM format byte, and why one has no texture |
+| tods root | `uv_animations.error`, `lightmaps.error`, `shrub.error`, `foliage.error`, `cubemap.error`, `gameplay.error` | an optional part that was malformed and skipped (the Ties and terrain still read) |
 | actor root | `rc_skin_weights`, `actor.<uid>.skipped`, `actor.<uid>.missing`, `rc_count_actor` | weight convention, models not read and why |
 | actor armature | `source_actor_id`, `source_offset`, `rc_skeleton_offset` | uid (16 hex digits) or row, model and skeleton offsets |
 | actor armature | `rc_bone_flags`, `rc_bind_matrices` | per bone flags (bit 0: no scale inheritance), all bind matrices as stored |
@@ -505,16 +515,20 @@ writer. No binary blob is copied from anywhere.
   animation count without a table (the actor skipped), `animations=on` for another profile, the mask, wrap, shift and
   pair rules on their own. Lightmaps and UV animations: a Tie with a lightmap-UV stream, a lit and an unlit placement,
   a UFrag with a main-memory pool entry, a 2x2 ARGB8 pool texture, a UFrag and a Tie UV animation. Must-fail
-  controls: an out-of-range stream (rejected, one UV layer), a Moby tag in the Tie block, a pool stride of 0x10. Shrubs
+  controls: an out-of-range stream (rejected, one UV layer), a Moby tag in the Tie block, a pool stride of 0x10 and a
+  pool texture of width 3 (each recorded, the Ties and terrain still read). Shrubs
   and Foliage: two Shrub classes in one cluster (class order high to low, instancing, int16 / 256 positions), a
   foliage branch and one card. Must-fail controls: a class mask with more bits than ranges, an instance count below
-  and above the clusters' ranges, a foliage placement pointing outside the descriptors. Names and gameplay
+  and above the clusters' ranges, a foliage placement pointing outside the descriptors (each recorded as the part's
+  error, its placements and meshes removed, the rest of the level read). Names and gameplay
   Mobys: a synthetic level DEBUG.DAT, game-wide DEBUG.DAT and gameplay.dat (class block, ZYX rotation, metres to
   yards, a null class pointer). Must-fail controls: a table with fewer names than records (not used, recorded), a
-  class block of the wrong IGHW version (recorded), a class row that is not dense, a `debug_dat` that is not a file. Materials: the
+  class block of the wrong IGHW version (recorded), a gameplay section of the wrong stride (recorded, no Moby
+  empties), a class row that is not dense, a `debug_dat` that is not a file. Materials: the
   shader constants of a crafted record, B8 texels. Must-fail control: B8 in another profile stays unsupported. Environment:
   a fog and bloom record, a lighting root and a 2x2 main-memory cube. Must-fail controls: a fog with far below near
-  (recorded), a cube descriptor without the cube bit. Collision: a
+  (recorded), a cube descriptor without the cube bit and a cube overrunning 0x9650 (each recorded, the cube skipped),
+  a cube of unknown format in a short 0x9650 (unsupported, not an overrun). Collision: a
   `collision.dat` with a world and a Tie prototype (slot order, (base + delta) / 1024, a degenerate face set aside,
   materials per byte and flags, a head-flagged kMaterialID row). Must-fail controls: quantisation marker 2, a
   prototype shared by world and Tie records, non-zero reserved prototype data, a world record with a component index,

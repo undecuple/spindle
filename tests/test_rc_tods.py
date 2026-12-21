@@ -146,7 +146,7 @@ def level_vertices(stream=LIGHTMAP_UVS):
 
 
 def level_sections(uv_tag=0x0000, pool_stride=0x20, shrub_bits=0b11, shrub_instances=3, foliage_model=0xA200,
-                   cube_word=0x8506, fog_far=100.0):
+                   cube_word=0x8506, fog_far=100.0, lightmap_width=2, cube_bytes=None):
     def sections(at):
         tie = pack("I11xB4xI8x3f", at(0x3410), 1, 84, 1.0, 1.0, 1.0) + bytes(84)
         mesh = bytearray(64)
@@ -167,7 +167,7 @@ def level_sections(uv_tag=0x0000, pool_stride=0x20, shrub_bits=0b11, shrub_insta
         struct.pack_into(">Q", ufrag, 0, 0x1122334455667788)
         struct.pack_into(">IIHHHHH", ufrag, 0x40, 15, 180, 3, 3, 0, 1, 0)     # lightmap 1 at +0x4E, shader 0
         struct.pack_into(">3f", ufrag, 0x60, 256, 0, 0)
-        pool = (pack("IHH16xHH4x", 16, 1, 0x8501, 2, 2)                    # swizzled A8R8G8B8, LOCAL
+        pool = (pack("IHH16xHH4x", 16, 1, 0x8501, lightmap_width, 2)       # swizzled A8R8G8B8, LOCAL
                 + pack("IHH16xHH4x", 0, 1, 0x8602, 4, 4))                  # location 2: main memory
         anims = pack("3I20x", 1, 1, 0)
         anims += pack("HHHxxI4x3f", 0x1000, 4, 0, 0, 0.25, 0.0, 0.01) + bytes(36)
@@ -197,7 +197,7 @@ def level_sections(uv_tag=0x0000, pool_stride=0x20, shrub_bits=0b11, shrub_insta
                          0, 1, 0, 1, 0, 0)
         # One 2x2 swizzled ARGB8 cube with one mip in main memory (0x9650): six faces of 16 bytes, padded to 128.
         cube = pack("IHH16xHH4x", 0, 1, cube_word, 2, 2)
-        faces = b"".join(bytes([255, 10 * f, 20, 30] * 4) + bytes(112) for f in range(6))
+        faces = b"".join(bytes([255, 10 * f, 20, 30] * 4) + bytes(112) for f in range(6))[:cube_bytes]
         return [(0x7100, bytes(fog), 1, 0xF0), (0x8B00, bytes(lighting), 1, 0x80), (0x5920, cube, 1, 0x20),
                 (0x9650, faces, 1, len(faces)),
                 (0xB100, shrub + shrub, 2, 0x30), (0x9540, bytes(container), 1, len(container)),
@@ -228,6 +228,17 @@ class TodsTest(unittest.TestCase):
     def actors(self, **options):
         return rc.read_actor(self.path, {"game": "tods", "actors": "all",
                                          "texture_dir": os.path.join(self.tmp.name, "tex"), **options})
+
+    def skipped_part(self, part, error, **options):
+        """Read the level, check that part's error is recorded and that the Ties and terrain still import."""
+        scene = self.level(**options)
+        schema.validate(scene)
+        root = scene["objects"][0]["properties"]
+        self.assertRegex(root[f"{part}.error"], error)
+        names = [o["name"] for o in scene["objects"]]
+        self.assertEqual([n for n in names if n.startswith(("Tie_", "Terrain_"))],
+                         ["Tie_0_00000", "Tie_0_00001", "Terrain_0_00000"])
+        return scene, root, {o["name"]: o for o in scene["objects"]}
 
 
 class TodsAnimationTest(TodsTest):
@@ -332,23 +343,28 @@ class TodsVegetationTest(TodsTest):
         self.assertEqual((mat["name"], mat["alpha_mode"], mat["double_sided"]), ("Foliage_T0000", "CLIP", True))
         self.assertEqual(mat["textures"][0]["role"], "base_color")
 
-    # Must-fail controls.
+    # Must-fail controls: a malformed Shrub or Foliage part is recorded and skipped; the rest of the level reads.
     def test_cluster_mask_and_ranges_must_agree(self):
         self.cache(tods_main(extra=level_sections(shrub_bits=0b111)), level_vertices())
-        with self.assertRaisesRegex(ValueError, "2 ranges for 3 classes"):
-            self.level()
+        scene, root, objects = self.skipped_part("shrub", "2 ranges for 3 classes")
+        self.assertEqual((root["rc_count_shrub"], root["rc_count_foliage"]), (0, 1))
+        self.assertIn("Foliage_0_00000", objects)
 
     def test_shrub_instances_must_match_the_clusters(self):
         for instances, error in ((2, "out of bounds"), (4, "instance 3 is not referenced")):
             with self.subTest(instances=instances):
                 self.cache(tods_main(extra=level_sections(shrub_instances=instances)), level_vertices())
-                with self.assertRaisesRegex(ValueError, error):
-                    self.level()
+                scene, root, objects = self.skipped_part("shrub", error)
+                # Placements and meshes made before the error are removed with the part.
+                self.assertFalse([n for n in objects if n.startswith("Shrub_")])
+                self.assertFalse([m for m in scene["meshes"] if m["name"].startswith("Shrub_")])
+                self.assertEqual(root["rc_count_shrub"], 0)
 
     def test_foliage_placement_needs_a_descriptor(self):
         self.cache(tods_main(extra=level_sections(foliage_model=0x3400)), level_vertices())
-        with self.assertRaisesRegex(ValueError, "unknown descriptor"):
-            self.level()
+        scene, root, objects = self.skipped_part("foliage", "unknown descriptor")
+        self.assertEqual((root["rc_count_shrub"], root["rc_count_foliage"]), (3, 0))
+        self.assertNotIn("Foliage_0_00000", objects)
 
 
 def strings_section(kind, names):
@@ -394,15 +410,15 @@ def game_debug_dat(dense=True):
     return fx.ighw_with(build)[0]
 
 
-def gameplay_dat(version=(0, 2)):
-    """gameplay.dat with two Moby rows: one with a class block (class 2), one without."""
+def gameplay_dat(version=(0, 2), stride=0x48):
+    """gameplay.dat with two Moby rows: one with a class block (class 2), one without (stride: the section's)."""
     def build(at):
         block = b"IGHW" + pack("HHI4x", *version, 1) + pack("4I", 0x25200, 0x20, 1, 4) + pack("I12x", 2)
         rows = bytearray(0x90)
         struct.pack_into(">I", rows, 0, at(0x100))
         struct.pack_into(">3f3ff", rows, 0x18, 0.9144, 0, 0, 0, 0, math.pi / 2, 2.0)
         struct.pack_into(">3f3ff", rows, 0x48 + 0x18, 0, 0, 1.8288, 0, 0, 0, 1.0)
-        return [(0x7340, bytes(rows), 2, 0x48), (0x100, block, 1, len(block))]
+        return [(0x7340, bytes(rows), 2, stride), (0x100, block, 1, len(block))]
     return fx.ighw_with(build)[0]
 
 
@@ -475,6 +491,13 @@ class TodsNamesTest(TodsTest):
         self.assertIn("IGHW version 1.1", objects["Moby_0_00000"]["properties"]["class_error"])
         self.assertNotIn("class_id", objects["Moby_0_00000"]["properties"])
 
+    def test_bad_gameplay_is_skipped(self):
+        self.cache(tods_main(extra=level_sections()), level_vertices(),
+                   [("l/gameplay.dat", gameplay_dat(stride=0x40))])
+        scene, root, objects = self.skipped_part("gameplay", "Gameplay Moby section 7340 has stride 0x40")
+        self.assertEqual(root["rc_count_moby"], 0)
+        self.assertFalse([n for n in objects if n.startswith("Moby_")])
+
     def test_sparse_class_table_fails(self):
         self.cache(tods_main(extra=level_sections()), level_vertices(), [("l/gameplay.dat", gameplay_dat())])
         with self.assertRaisesRegex(ValueError, "not a dense table"):
@@ -513,10 +536,25 @@ class TodsEnvironmentTest(TodsTest):
         root = self.level()["objects"][0]["properties"]
         self.assertIs(root["environment.fog_implausible"], True)
 
-    def test_cube_without_cube_bit_fails(self):
+    def test_cube_without_cube_bit_is_skipped(self):
         self.cache(tods_main(extra=level_sections(cube_word=0x8502)), level_vertices())
-        with self.assertRaisesRegex(ValueError, "cube bit"):
-            self.level()
+        scene, root, objects = self.skipped_part("cubemap.0", "cube bit")
+        self.assertEqual(root["rc_count_cubemap"], 0)
+        self.assertNotIn("cubemap.0.faces", root)
+        self.assertFalse([t for t in scene["textures"] if t["name"].startswith("Cube_")])
+        self.assertEqual(root["rc_count_shrub"], 3)                          # the later parts still read
+
+    def test_cube_overrun_is_skipped(self):
+        self.cache(tods_main(extra=level_sections(cube_bytes=5 * 128)), level_vertices())
+        self.skipped_part("cubemap.0", "overruns section 9650")
+
+    def test_unknown_cube_format_is_unsupported_before_the_overrun_check(self):
+        # Code 9 has no known texel size, so no face stride: reported as unsupported, not as an overrun.
+        self.cache(tods_main(extra=level_sections(cube_word=0x8906, cube_bytes=128)), level_vertices())
+        root = self.level()["objects"][0]["properties"]
+        self.assertEqual(root["cubemap.0.unsupported_format"], 0x89)
+        self.assertNotIn("cubemap.0.error", root)
+        self.assertEqual(root["rc_count_cubemap"], 0)
 
 
 def collision_dat(marker=1, tie_offset=0xC0, reserved=0, world_component=0):
@@ -670,15 +708,26 @@ class TodsLightmapTest(TodsTest):
         self.assertEqual(len(tie["uvs"]), 1)
         self.assertEqual(tie["properties"]["lightmap_uv_rejected"], "0")
 
-    def test_uv_animation_tag_outside_its_block_fails(self):
+    def test_uv_animation_tag_outside_its_block_is_skipped(self):
         self.cache(tods_main(extra=level_sections(uv_tag=0x2000)), level_vertices())
-        with self.assertRaisesRegex(ValueError, "tag"):
-            self.level()
+        scene, root, objects = self.skipped_part("uv_animations", "tag 0x2000 in the tie block")
+        self.assertFalse([m for m in scene["meshes"] if "uv_animation" in m.get("properties", {})])
+        self.assertEqual(objects["Tie_0_00000"]["properties"]["lightmap_texture"], "LM_0000")   # lightmaps still
 
-    def test_lightmap_stride_fails(self):
+    def test_lightmap_stride_is_skipped(self):
         self.cache(tods_main(extra=level_sections(pool_stride=0x10)), level_vertices())
-        with self.assertRaisesRegex(ValueError, "stride"):
-            self.level()
+        scene, root, objects = self.skipped_part("lightmaps", "stride is 0x10")
+        tie = objects["Tie_0_00000"]["properties"]
+        self.assertEqual(tie["lightmap_index"], 0)                           # the index is kept, no texture
+        self.assertNotIn("lightmap_texture", tie)
+        self.assertNotIn("lightmap.0.missing", root)
+        self.assertFalse([t for t in scene["textures"] if t["name"].startswith("LM_")])
+
+    def test_undecodable_lightmap_is_recorded(self):
+        self.cache(tods_main(extra=level_sections(lightmap_width=3)), level_vertices())
+        scene, root, objects = self.skipped_part("lightmap.0", "Unsupported swizzled dimensions")
+        self.assertNotIn("lightmap_texture", objects["Tie_0_00000"]["properties"])
+        self.assertEqual(objects["Tie_0_00000"]["properties"]["lightmap_index"], 0)
 
 
 if __name__ == "__main__":
