@@ -99,12 +99,13 @@ Game-agnostic. Modules marked "no" run in plain Python, without Blender.
 | [`cli.py`](../spindle/core/cli.py) | The headless commands `readers`, `scene` and `read` | `main(argv)` | yes |
 | [`readback.py`](../spindle/core/readback.py) | Read-back checks on a built or reopened scene (finite coordinates, armatures, animation ranges, weights); also a script on a `.blend` | `verify(scene)` | yes |
 | [`combine.py`](../spindle/core/combine.py) | Combines finished OBJ, GLB and glTF exports into one `.blend`, a collection per source, textures packed | `combine(sources, output)`; a script | yes |
+| [`compare.py`](../spindle/core/compare.py) | Reports what changed between two conversion outputs (before and after a reader or export change): added and removed assets, and per asset its meshes, materials, textures, skins, animations and nodes; text or JSON, exit 1 on a difference | `compare(before, after)`; `python3 spindle/core/compare.py BEFORE AFTER` | no |
 | [`batch.py`](../spindle/core/batch.py) | Runs many reads or scene builds from a JSON job list, a fresh Blender process each, with a read-back of each saved `.blend` | `run(jobs)`; `python3 spindle/core/batch.py JOBS.json` | no (it starts Blender) |
 | [`placement.py`](../spindle/core/placement.py) | Patches 4x4 float placement records in place, for writing edits back without touching other fields | `patch_position`, `patch_basis`, `basis_editor` | only `basis_editor` |
 | [`winding.py`](../spindle/core/winding.py) | Opt-in face-winding repair for formats whose winding is unreliable | `orient()`, `edge_conflicts()` | no |
 | [`rig.py`](../spindle/core/rig.py) | Puts named bone subtrees (for example Jaw, Head) into bone collections | `organize_controls(armature, groups)` | yes |
 
-The helpers (`readback`, `combine`, `batch`, `placement`, `winding`, `rig`, `sidebar`) are described in
+The helpers (`readback`, `combine`, `compare`, `batch`, `placement`, `winding`, `rig`, `sidebar`) are described in
 [tools.md](tools.md).
 
 ## The readers: spindle/formats/
@@ -137,11 +138,12 @@ flowchart LR
 | File | What it covers |
 |---|---|
 | [`test_core.py`](../tests/test_core.py), [`test_tools.py`](../tests/test_tools.py) | The schema, the registry, and the winding, placement and batch helpers, without Blender |
+| [`test_compare.py`](../tests/test_compare.py) | The change report on synthetic glTF, scene, texture and sidecar files, without Blender |
 | [`test_kz3.py`](../tests/test_kz3.py), `test_rc_*.py` | Each reader on synthetic files, without Blender |
 | [`test_credits.py`](../tests/test_credits.py) | CREDITS.md agrees with every file's own licence header |
 | [`test_run.py`](../tests/test_run.py) | `tests/run.py` and the flake run the same suites, commands and validator pin |
 | [`blender_roundtrip.py`](../tests/blender_roundtrip.py) | The core round trip in Blender: build, export, check the GLB, re-import, install and remove the add-on |
-| [`blender_tools.py`](../tests/blender_tools.py), [`blender_combine.py`](../tests/blender_combine.py), [`blender_rc.py`](../tests/blender_rc.py) | The helpers, the combiner, and the R&C readers through the core |
+| [`blender_tools.py`](../tests/blender_tools.py), [`blender_combine.py`](../tests/blender_combine.py), [`blender_rc.py`](../tests/blender_rc.py) | The helpers (and the change report on real exports), the combiner, and the R&C readers through the core |
 | [`kz3_cli.sh`](../tests/kz3_cli.sh), [`check_kz3_glb.py`](../tests/check_kz3_glb.py) | The Killzone 3 reader through the headless CLI, and checks on what it exported |
 | [`gltf_validate.js`](../tests/gltf_validate.js), [`glb.py`](../tests/glb.py) | The validator over every exported file, and a small GLB reader for test assertions |
 | [`run.sh`](../tests/run.sh), [`run.py`](../tests/run.py) | Run everything: `run.sh` in the Nix shell, `run.py` without Nix (any Blender 4.2+, the system's Node.js) |

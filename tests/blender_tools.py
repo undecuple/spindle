@@ -1,4 +1,5 @@
-"""Headless Blender test of the tools: read-back checks, control groups, sidebar operators, placement editor.
+"""Headless Blender test of the tools: read-back checks, control groups, sidebar operators, placement editor,
+and the asset change report on real exports.
 
     blender -b --factory-startup --python-exit-code 1 -P tests/blender_tools.py -- OUT_FOLDER
 
@@ -18,7 +19,7 @@ import bpy  # noqa: E402
 from mathutils import Matrix  # noqa: E402
 
 import fixture  # noqa: E402
-from spindle.core import build, placement, readback, rig, sidebar  # noqa: E402
+from spindle.core import build, compare, export, placement, readback, rig, sidebar  # noqa: E402
 
 checks = 0
 
@@ -118,5 +119,23 @@ written = Matrix([struct.unpack_from(">3f", record, 16 * j) for j in range(3)]).
 expected = axis.transposed() @ Matrix.Rotation(0.3, 3, "Z") @ axis @ original
 check(all(abs(a - b) < 1e-5 for u, v in zip(written, expected) for a, b in zip(u, v)), "written basis keeps shear")
 check("Spindle placement reference" not in bpy.data.objects, "reference object removed")
+
+# Asset change report on real exports: two exports of the same scene match; a material edit is the only change.
+runs = {name: os.path.join(out, "compare", name) for name in ("first", "second", "edited")}
+for name in ("first", "second"):
+    os.makedirs(runs[name], exist_ok=True)
+    export.export_gltf(os.path.join(runs[name], "scene.glb"), collection)
+report = compare.compare(runs["first"], runs["second"])
+check(report["differences"] == 0 and report["unchanged"] >= 1, f"two exports of one scene differ: {report}")
+bpy.data.materials["red"].node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 0.9
+os.makedirs(runs["edited"], exist_ok=True)
+export.export_gltf(os.path.join(runs["edited"], "scene.glb"), collection)
+report = compare.compare(runs["first"], runs["edited"])
+check([e["asset"] for e in report["changed"]] == ["scene.glb"], f"edited export not reported: {report}")
+parts = report["changed"][0]["parts"]
+check([(p["type"], p["name"], sorted(p.get("fields", {}))) for p in parts] == [("material", "red", ["roughness"])],
+      f"edited export: expected only the red material's roughness, found {parts}")
+rough = parts[0]["fields"]["roughness"]
+check(abs(rough["before"] - 0.4) < 1e-6 and abs(rough["after"] - 0.9) < 1e-6, f"roughness values {rough}")
 
 print(f"blender tools: PASS ({checks} checks)")
