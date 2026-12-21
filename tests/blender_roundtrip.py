@@ -18,7 +18,7 @@ from mathutils import Vector  # noqa: E402
 
 import fixture  # noqa: E402
 import glb  # noqa: E402
-from spindle.core import build, export  # noqa: E402
+from spindle.core import build, export, schema  # noqa: E402
 
 checks = 0
 
@@ -160,8 +160,8 @@ for name, keep, drop in (("cutout", 0.4, 0.4 - 1 / 255), ("cutout_gt", 0.4 + 1 /
     check(name != "cutout" or preview_alpha(mat, limit.default_value) == 1.0, "GEQUAL keeps alpha at the cutoff")
     check(name != "cutout_gt" or preview_alpha(mat, 0.4) == 0.0, "GREATER drops alpha at the cutoff")
 gt = materials["cutout_gt"]
-check(gt.get("alphaMode") == "MASK" and abs(gt.get("alphaCutoff") - (0.4 + 1 / 255)) < 1e-4,
-      f"GREATER exported as cutoff + 1/255 ({gt.get('alphaCutoff')})")
+check(gt.get("alphaMode") == "MASK" and abs(gt.get("alphaCutoff") - schema.mask_cutoff("GREATER", 0.4)) < 1e-6,
+      f"GREATER exported as half a step below the first byte above the cutoff ({gt.get('alphaCutoff')})")
 check(gt["extras"]["spindle_alpha"]["compare"] == "GREATER", "requested compare kept in extras")
 s = sampler(gt["pbrMetallicRoughness"]["baseColorTexture"])
 check(s.get("wrapS") == WRAP["CLAMP"] and s.get("wrapT") == WRAP["CLAMP"], f"clamp wrap {s}")

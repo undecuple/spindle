@@ -5,7 +5,7 @@ import os
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
-from .schema import validate
+from .schema import mask_cutoff, validate
 
 # Source Y-up to Blender Z-up: (x, y, z) -> (x, -z, y).
 Y_UP = Matrix(((1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
@@ -202,27 +202,33 @@ def _materials(scene, images):
         # exactly as glTF MASK and the game's GEQUAL test do, and which the glTF exporter recognises as alphaMode
         # MASK with that cutoff. (A "Greater Than" node would also export as MASK, but its preview hides texels at
         # exactly the cutoff: every texel of a material with cutoff 1.0.) GREATER is matched for 8-bit alpha by
-        # raising the cutoff one step.
+        # mask_cutoff (schema.py). When it keeps no byte (cutoff 1.0) the alpha is a constant 0: the preview shows
+        # nothing, and the exporter writes MASK with base colour alpha 0, which every glTF reader drops.
         if mode == "CLIP":
             compare = spec.get("alpha_compare", "GEQUAL")
             cutoff = spec.get("alpha_cutoff", 0.5)
-            effective = min(cutoff + 1 / 255, 1.0) if compare == "GREATER" else cutoff
-            below = nodes.new("ShaderNodeMath")
-            below.operation = "LESS_THAN"
-            below.inputs[1].default_value = effective
-            below.location = (-300, 0)
-            keep = nodes.new("ShaderNodeMath")
-            keep.operation = "SUBTRACT"
-            keep.inputs[0].default_value = 1.0
-            keep.location = (-150, 0)
-            alpha_link = bsdf.inputs["Alpha"].links
-            if alpha_link:
-                links.new(alpha_link[0].from_socket, below.inputs[0])
-            else:
-                below.inputs[0].default_value = bsdf.inputs["Alpha"].default_value
-            links.new(below.outputs[0], keep.inputs[1])
-            links.new(keep.outputs[0], bsdf.inputs["Alpha"])
+            effective = mask_cutoff(compare, cutoff)
             mat["spindle_alpha"] = {"compare": compare, "cutoff": cutoff}
+            if effective is None:
+                for link in list(bsdf.inputs["Alpha"].links):
+                    links.remove(link)
+                bsdf.inputs["Alpha"].default_value = 0.0
+            else:
+                below = nodes.new("ShaderNodeMath")
+                below.operation = "LESS_THAN"
+                below.inputs[1].default_value = effective
+                below.location = (-300, 0)
+                keep = nodes.new("ShaderNodeMath")
+                keep.operation = "SUBTRACT"
+                keep.inputs[0].default_value = 1.0
+                keep.location = (-150, 0)
+                alpha_link = bsdf.inputs["Alpha"].links
+                if alpha_link:
+                    links.new(alpha_link[0].from_socket, below.inputs[0])
+                else:
+                    below.inputs[0].default_value = bsdf.inputs["Alpha"].default_value
+                links.new(below.outputs[0], keep.inputs[1])
+                links.new(keep.outputs[0], bsdf.inputs["Alpha"])
         if hasattr(mat, "surface_render_method"):
             mat.surface_render_method = "BLENDED" if mode == "BLEND" else "DITHERED"
         mat.use_backface_culling = not spec.get("double_sided", False)

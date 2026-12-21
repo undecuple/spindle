@@ -51,7 +51,8 @@ def main(files, archive):
     mats = {m["name"]: m for m in doc.get("materials", [])}
     check(set(mats) == {"rock", "glass"}, f"materials {sorted(mats)}")
     rock, glass = mats.get("rock", {}), mats.get("glass", {})
-    check(rock.get("alphaMode") == "MASK" and abs(rock.get("alphaCutoff", 0) - 129 / 255) < 1e-3,
+    # The rock's alpha test is GREATER 128: bytes 129 to 255 pass, so the cutoff is half a step below 129.
+    check(rock.get("alphaMode") == "MASK" and abs(rock.get("alphaCutoff", 0) - 128.5 / 255) < 1e-6,
           f"rock alpha {rock.get('alphaMode')} {rock.get('alphaCutoff')}")
     check("baseColorTexture" in rock.get("pbrMetallicRoughness", {}), "rock has its base colour texture")
     slots = rock.get("extras", {}).get("spindle_textures")

@@ -4,10 +4,13 @@
 
 - One PNG used as an sRGB base colour and as a Non-Color normal map, in both slot orders: each image node keeps its
   own colour space, and a second import (or another scene using the same file) leaves the first materials alone.
+- alpha_compare GREATER: for every cutoff tried, the exported glTF, applied as MASK applies it (alpha >= alphaCutoff),
+  keeps exactly the bytes b with b / 255 > cutoff, and Blender's preview keeps the same bytes.
 
-Prints every failed check, then fails (exit 1) if there was one.
+Prints every failed check, then fails (exit 1) if there was one. Writes OUT_FOLDER/alpha.glb.
 """
 import os
+import struct
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -17,7 +20,8 @@ sys.path.insert(0, HERE)
 import bpy  # noqa: E402
 
 import fixture  # noqa: E402
-from spindle.core import build  # noqa: E402
+import glb  # noqa: E402
+from spindle.core import build, export  # noqa: E402
 
 checks = 0
 failures = []
@@ -29,6 +33,10 @@ def check(condition, text):
     if not condition:
         failures.append(text)
         print("FAIL:", text)
+
+
+def f32(x):
+    return struct.unpack("<f", struct.pack("<f", x))[0]
 
 
 out = sys.argv[sys.argv.index("--") + 1] if "--" in sys.argv else os.path.join(HERE, "..", "local", "materials")
@@ -111,6 +119,56 @@ check(again.get("base_color") is not None and again["base_color"].colorspace_set
       and again.get("normal") is not None and again["normal"].colorspace_settings.name == "Non-Color",
       "a repeated import gets the right colour space in each slot")
 
+# --- GREATER alpha cutoffs -----------------------------------------------------------------------------------------
+CUTOFFS = [0.5, 0.3337, 0.999, 0.0, 1 / 255, 127 / 255, 128 / 255, 254 / 255, 1.0]
+materials = [{"name": f"gt{k}", "base_color": [1, 1, 1, 1], "base_color_texture": 0, "alpha_mode": "CLIP",
+              "alpha_cutoff": c, "alpha_compare": "GREATER"} for k, c in enumerate(CUTOFFS)]
+alpha_scene = scene("alpha", [{"name": "alpha_tex", "path": "shared.png", "colorspace": "sRGB"}], materials)
+collection = build.build(alpha_scene, out)
+glb_path = os.path.join(out, "alpha.glb")
+export.export_gltf(glb_path, collection)
+exported = {m["name"]: m for m in glb.read(glb_path).get("materials", [])}
+
+
+def preview_keeps(material, alpha):
+    """Blender's preview of the material for a texel of this alpha, evaluated in float32 like the shader."""
+    bsdf = next(n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+
+    def value(socket):
+        if not socket.is_linked:
+            return f32(socket.default_value)
+        node = socket.links[0].from_node
+        if node.type != "MATH":
+            return f32(alpha)
+        if node.operation in ("LESS_THAN", "GREATER_THAN"):
+            a, b = value(node.inputs[0]), value(node.inputs[1])
+            return float(a < b if node.operation == "LESS_THAN" else a > b)
+        if node.operation == "SUBTRACT":
+            return value(node.inputs[0]) - value(node.inputs[1])
+        raise AssertionError(f"unexpected Math node {node.operation}")
+    return value(bsdf.inputs["Alpha"]) >= 0.5
+
+
+for spec in materials:
+    cutoff, name = spec["alpha_cutoff"], spec["name"]
+    want = [b for b in range(256) if b / 255 > cutoff]
+    mat = exported.get(name, {})
+    check(mat.get("alphaMode") == "MASK", f"{name} (cutoff {cutoff}): alphaMode {mat.get('alphaMode')}")
+    limit = mat.get("alphaCutoff", 0.5)
+    factor = mat.get("pbrMetallicRoughness", {}).get("baseColorFactor", [1, 1, 1, 1])[3]
+    # glTF MASK: the texel is kept when factor * texture alpha >= alphaCutoff. Test the byte as a double (b / 255)
+    # and as the float32 a GPU samples.
+    for label, alpha in (("double", lambda b: b / 255), ("float32", lambda b: f32(b / 255))):
+        got = [b for b in range(256) if factor * alpha(b) >= limit]
+        check(got == want, f"{name} (cutoff {cutoff}), {label}: exported alphaCutoff {limit}, factor {factor} keeps "
+              f"{len(got)} bytes from {got[:1]}, want {len(want)} from {want[:1]}")
+    seen = [b for b in range(256) if preview_keeps(bpy.data.materials[name], b / 255)]
+    check(seen == want, f"{name} (cutoff {cutoff}): Blender preview keeps {len(seen)} bytes from {seen[:1]}, "
+          f"want {len(want)} from {want[:1]}")
+    extras = mat.get("extras", {}).get("spindle_alpha", {})
+    check(extras.get("compare") == "GREATER" and abs(extras.get("cutoff", -1) - cutoff) < 1e-9,
+          f"{name}: the requested test is kept in extras ({extras})")
+
 if failures:
     raise AssertionError(f"blender materials: FAIL ({len(failures)} of {checks} checks)")
-print(f"blender materials: PASS ({checks} checks)")
+print(f"blender materials: PASS ({checks} checks), {glb_path} {os.path.getsize(glb_path)} bytes")
