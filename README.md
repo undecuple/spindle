@@ -117,7 +117,7 @@ Readers:
 - hold no keys;
 - bring their own synthetic test fixtures.
 
-The full scene format, the reader API and the export settings are in **[docs/core.md](docs/core.md)**.
+The full scene format, the reader API and the export settings are in **[docs/core.md](docs/core.md)**. To load the exports in Unity instead of Godot, see **[docs/unity.md](docs/unity.md)**.
 The Ratchet & Clank readers (`rc.level`, `rc.actor`, `rc.hd_actor`) are described in
 [docs/formats-rc.md](docs/formats-rc.md).
 
