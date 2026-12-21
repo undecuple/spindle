@@ -9,7 +9,7 @@ placement lives in) comes from the readers.
 | `winding.py` | `orient(positions, faces, normals)` makes face winding consistent per island, choosing each island's facing by a vertex-normal vote. `edge_conflicts(faces)` counts edges whose two faces disagree | no |
 | `placement.py` | Patches 4x4 float placement records in place: `f32`, `patch_position`, `patch_basis`, `source_matrix` (decodes and checks a stored source matrix), and `basis_editor` for writing an edited Blender object back while keeping source shear | only `basis_editor` |
 | `readback.py` | `verify(scene)` runs the read-back checks on a built or reopened scene. Also runs as a script on a `.blend` | yes |
-| `rig.py` | `organize_controls(armature, groups)` puts named bone subtrees into bone collections (for example Jaw, then Head) | yes |
+| `rig.py` | `organize_controls(armature, groups)` puts named bone subtrees into bone collections (for example Jaw, then Head); `select_pose_bone` and `pose_bone_selected` set and read a bone's Pose Mode selection | yes |
 | `sidebar.py` | The *View3D › Sidebar › Spindle* panel, with `spindle.change_scene` and `spindle.select_controls` | yes |
 | `batch.py` | Runs many reads or scene builds, one fresh Blender process each, with a read-back of each saved `.blend` | no (it starts Blender) |
 | `cache.py` | The batch runner's conversion cache: a job whose inputs, options and tool version are unchanged is not converted again | no |
@@ -117,6 +117,10 @@ rig.organize_controls(armature, [("Jaw", "jaw_root", 4), ("Head", "head_root", N
 The list is processed in order. Each group takes its root and all descendants, minus bones already claimed, so
 list an inner group before the group that contains it. If a root is missing or an expected count doesn't match,
 the function returns False and changes nothing.
+
+`rig.select_pose_bone(pose_bone, selected)` and `rig.pose_bone_selected(pose_bone)` work on every supported Blender:
+Blender 5 keeps Pose Mode selection on the pose bone (`PoseBone.select`), Blender 4 on the armature bone
+(`Bone.select`). They check which attribute exists instead of comparing versions; `spindle.select_controls` uses them.
 
 ## Batch runs
 

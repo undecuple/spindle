@@ -9,6 +9,8 @@ with one button per bone collection (see rig.py). Two operators back it:
 import bpy
 from bpy.props import StringProperty
 
+from .rig import select_pose_bone
+
 
 def _object_mode(context):
     if context.mode == "POSE":
@@ -81,7 +83,7 @@ class SPINDLE_OT_select_controls(bpy.types.Operator):
         bpy.ops.object.mode_set(mode="POSE")
         if group is not None:
             for bone in rig.pose.bones:
-                bone.select = bone.name in names
+                select_pose_bone(bone, bone.name in names)
             root = next((b for b in group.bones if not b.parent or b.parent.name not in names), None)
             if root is not None:
                 rig.data.bones.active = root

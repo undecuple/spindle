@@ -86,7 +86,7 @@ try:
     rig_obj = objects["rig"]
     check(bpy.ops.spindle.select_controls(target=rig_obj.name, collection="Tip") == {"FINISHED"}, "select Tip")
     check(bpy.context.mode == "POSE" and bpy.context.active_object == rig_obj, "pose mode on the rig")
-    check({b.name for b in rig_obj.pose.bones if b.select} == {"tip"}, "only the Tip bones selected")
+    check({b.name for b in rig_obj.pose.bones if rig.pose_bone_selected(b)} == {"tip"}, "only the Tip bones selected")
     check(bpy.ops.spindle.select_controls(target=rig_obj.name, collection="Nope") == {"CANCELLED"},
           "unknown collection refused")
     check(bpy.ops.spindle.select_controls(target=rig_obj.name) == {"FINISHED"}, "plain pose")
