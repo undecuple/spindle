@@ -106,6 +106,9 @@ class TextureFolder:
     can share one folder. Files are created once (core files.write_once); an existing file with other bytes is an
     error, never overwritten.
 
+    The folder's path is machine-local: readers keep it out of the scene's properties (it would reach the glTF extras
+    and make two conversions of one source differ); only each texture's own path, which the build loads, names it.
+
     A texture_dir is refused when it is the input's folder, inside it, or one of its ancestors. For an extracted HD
     levelN folder the guarded folder is the one holding the levelN folders (the extracted dump), so a sibling of the
     level is refused too.

@@ -206,8 +206,7 @@ def hd_level(path, options):
         "rc_uv_convention": "v flipped: schema v = 1 - source v",
         "rc_winding": "source order, not re-wound",
         "rc_vertex_colors": ("terrain RGBA8 / 255, linear (not sRGB-decoded); the game's x2 (128 reads as about 1.0) is "
-                             "the mesh's color_scale, not applied to the colours"),
-        "rc_texture_dir": str(folder.path)}}
+                             "the mesh's color_scale, not applied to the colours")}}
     scene["objects"].append(root)
     materials = Materials(scene, root, folder, engine, vram, game)
     counts = {}

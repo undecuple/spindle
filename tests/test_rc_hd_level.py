@@ -280,7 +280,9 @@ class HdLevelTest(unittest.TestCase):
     def test_default_texture_dir_is_temporary(self):
         folder = write_level(os.path.join(self.tmp.name, "src"), engine_blob(), vram_blob())
         scene = rc.read_level(folder, {"game": "rc1"})
-        out = scene["objects"][0]["properties"]["rc_texture_dir"]
+        self.assertNotIn("rc_texture_dir", scene["objects"][0]["properties"])
+        out = os.path.dirname(scene["textures"][0]["path"])
+        self.assertTrue(os.path.basename(out).startswith("ps3bt-rc-textures-"))
         self.assertFalse(out.startswith(folder))
         for tex in scene["textures"]:
             os.remove(tex["path"])

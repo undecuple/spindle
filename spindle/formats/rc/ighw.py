@@ -274,7 +274,7 @@ def later_level(path, options):
         "rc_uv_convention": "v flipped: schema v = 1 - source v",
         "rc_winding": "source order, not re-wound",
         "rc_vertex_colors": "BakedLight: min(1, |l| / 16384) as grey, linear; l is the 4th int16 of the vertex",
-        "rc_companion": level.companion or "", "rc_texture_dir": str(folder.path)}}
+        "rc_companion": level.companion or ""}}
     scene["objects"].append(root)
     materials = LaterMaterials(scene, root, folder, level)
     tod = None
