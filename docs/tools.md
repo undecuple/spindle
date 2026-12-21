@@ -180,14 +180,23 @@ the user's cache folder (`$XDG_CACHE_HOME/spindle/conversions`, `~/Library/Cache
 - **what the job does:** the reader id (or a scene build), its options, and the output's and `.blend`'s file names
   (an export names its sidecar inside the glTF). With a `.blend`, also the input's absolute path, since a `.blend`
   records absolute texture paths;
+- **the source's identity,** as the reader declares it (`Reader.inputs`, see [core.md](core.md#adding-a-reader-formatstitle)):
+  for example a KZ3 level core's name, which names the scene's root. The same bytes under another name are
+  converted again. A reader that declares nothing, and a scene build, are known by the input's file name;
 - **the content of every input:**
-  - the input file and its companions, the files in its folder with the same stem (`LEVEL.corestream` beside
-    `LEVEL.core`), or every file under an input folder;
+  - every file the reader declares it may open, each by its path relative to the input's folder, with a missing
+    one recorded as missing: an R&C later level cache with `level_textures.psarc` and `level_uncached.psarc`
+    beside it, an HD level's `engine.ps3` with every file of its `levelN` folder (`vram.ps3`, Moby packs, terrain
+    chunks), a KZ3 core with its `.corestream` and each shared core with its own;
+  - for a reader that declares nothing, and a scene build: the input file and its companions, the files in its
+    folder with the same stem, or every file under an input folder;
   - every option value that names an existing file, with its companions (a `;` list is split);
   - for a scene build, the scene's texture files;
-- **every `SPINDLE_*` environment variable**, and the content of any file one names.
+- **every `SPINDLE_*` environment variable**, and the content of any file one names;
+- **the key's own version** (now 2). A change to what goes into keys raises it, so entries made by an earlier
+  Spindle are never matched again: their jobs are converted once more, and the old entries simply go unused.
 
-A file the reader opens that none of these name is outside the key. Such a reader should take it as an option.
+A file the reader opens that none of these name is outside the key. Such a reader should declare it in `inputs`.
 
 **What an entry holds.** Copies of the job's outputs, each with its SHA-256:
 - the `.glb`, its instance-colour sidecar and the `.blend`;
@@ -240,12 +249,18 @@ covers the change report on synthetic glTF, `.gltf`, scene, DDS, PNG and sidecar
 - a copy made by hand where a hit's output goes stays unowned, across a later change of the input;
 - a texture one job wrote and another reused stays the first job's, and the entries tell the two apart;
 - without the cache, an existing instance-colour sidecar stops the job;
+- the readers' declared inputs: an R&C later level's companion archive added, changed or removed, a changed
+  `vram.ps3` beside an HD `engine.ps3`, a renamed KZ3 core (with matching companions) and a `.corestream` that
+  appears each change the key; with a stand-in reader, a cached result matches a fresh conversion after a
+  companion is added, edited or deleted and after the source is renamed;
 - a failed rebuild (bad input, or a failed read-back) leaves every earlier output and texture byte for byte, with
   no staging folder or set-aside file left; without the cache, a failed job publishes nothing.
 
 `tests/blender_cache.py` runs the same cycle with real builds: convert, up to date, restore a deleted `.glb`,
 convert again after a texture change, a failed rebuild from a scene replaced by `{}` that leaves the `.glb`, its
-sidecar and the `.blend` byte for byte, and two KZ3 jobs where the second only reuses the first one's textures.
+sidecar and the `.blend` byte for byte, two KZ3 jobs where the second only reuses the first one's textures, a KZ3
+core copied under another name (converted again, its root named after it), and an HD level whose `vram.ps3`
+changed (converted again, its textures equal to a fresh conversion's).
 
 `tests/blender_tools.py` builds the synthetic fixture and checks:
 - read-back problems are found: a bad material index, a NaN vertex, a stray vertex group;

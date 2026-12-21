@@ -103,12 +103,23 @@ refuses unknown option names, missing required options and values outside the ch
 each. Values reach `read` as the strings given. A `ValueError` from `read` (a malformed input, an option value the
 reader cannot use) is reported as the reader's refusal: exit 2 on the command line, an error report in Blender.
 
+**Inputs.** A reader that opens more than the input itself declares it, for the batch runner's conversion cache, with
+`inputs=` on its `Reader`: a function `inputs(path, options)` returning `Inputs(source, files)`.
+- `source` is the logical identity of what is read, in the terms the output uses: a KZ3 level's core name (it names
+  the scene's root), an R&C level's folder and file name. The same bytes under another name are another source.
+- `files` lists every file the read may open, present or not: companion archives, an HD level's whole file set,
+  a core's `.corestream`. A missing optional companion is part of the result, so adding it later counts as a change.
+
+Without `inputs`, the cache takes the input's file name, the input and its same-stem companions. Option values
+that name files, and `SPINDLE_*` variables, are covered either way (see [tools.md](tools.md#the-conversion-cache)).
+
 **A reader:**
 - reads only the file it's given;
 - never writes into the player's folder;
 - writes the files it does write (decoded textures) with `files.write_once`, under names that say which source
   they came from, so a shared folder never has a file replaced: one with the same bytes is reused, one with other
   bytes stops the read;
+- declares every file it reads beyond the input (`inputs`), so a cached conversion never misses a change;
 - holds no keys;
 - returns a scene that passes `schema.validate()`.
 

@@ -7,9 +7,12 @@ A job's key is the SHA-256 of:
 - what the job does: reader id or scene build, options, the output's and the .blend's file names (an export names
   its sidecar file inside the glTF), and, when a .blend is saved, the input's absolute path (a .blend records
   absolute texture paths);
-- the content of every input: the input file and its companions in the same folder (files with the same stem, such
-  as LEVEL.corestream beside LEVEL.core), or every file under an input folder; every option value that names an
-  existing file (a ';' list is split), with its companions; for a scene build, the scene's texture files;
+- the source's identity and every file the reader may open, as it declares them (registry.Inputs: a missing
+  optional companion is recorded as missing); for a reader that declares nothing, and a scene build, the input's
+  file name and the input with its same-stem companions (LEVEL.corestream beside LEVEL.core), or every file under
+  an input folder; every option value that names an existing file (a ';' list is split), with its companions; for
+  a scene build, the scene's texture files;
+- KEY_VERSION, so keys made by an earlier Spindle are never matched again;
 - every SPINDLE_* environment variable, and the content of any file one names.
 
 An entry holds copies of the job's outputs: the .glb, its instance-colour sidecar, the .blend, and, for a reader
@@ -34,6 +37,9 @@ import sys
 import uuid
 
 ENTRY_FORMAT = "spindle/cache-entry"
+# Version of what goes into a key. 2: the reader's declared source identity and inputs (registry.Inputs), missing
+# optional companions included; keys made before it are never matched again.
+KEY_VERSION = 2
 # Roles of the files a build itself writes. A "shared texture" was already in place, with the same bytes, before
 # the build: it is stored in the entry but never becomes the cache's own.
 WRITTEN_ROLES = ("output", "sidecar", "blend", "texture")
@@ -113,12 +119,14 @@ class CacheError(Exception):
 
 
 class Cache:
-    def __init__(self, folder, tool=None, blender="blender", runner=None, rebuild=False):
-        """tool: a fixed tool-version string (tests); by default Spindle's version, its sources and Blender's."""
+    def __init__(self, folder, tool=None, blender="blender", runner=None, rebuild=False, readers=None):
+        """tool: a fixed tool-version string (tests); by default Spindle's version, its sources and Blender's.
+        readers: a registry.Registry for the readers' declared inputs (tests); by default every format's."""
         self.folder = os.path.abspath(folder)
         self.rebuild = rebuild
         self.stats = Stats()
         self._tool, self._blender, self._runner = tool, blender, runner
+        self._readers = readers
         self._blender_id = None
         self._hashes = {}
         os.makedirs(os.path.join(self.folder, "entries"), exist_ok=True)
@@ -162,6 +170,54 @@ class Cache:
                 out.append((f"{label} companion {other[len(stem):]}", self.hash(full)))
         return out
 
+    @staticmethod
+    def _registry_module():
+        root = os.path.dirname(SPINDLE)
+        if root not in sys.path:  # batch.py run as a script imports this module on its own
+            sys.path.insert(0, root)
+        from spindle.core import registry
+        return registry
+
+    def _registry(self):
+        """The readers, for their declared inputs: the registry given, or every format loaded into a private one."""
+        if self._readers is None:
+            registry = self._registry_module()
+            self._readers = registry.Registry()
+            registry.load_formats(target=self._readers)
+        return self._readers
+
+    def declared(self, reader_id, path, options):
+        """The reader's declared Inputs for this job (registry.declared_inputs): its source identity and every file
+        it may open. A scene build, or a reader that declares nothing (or isn't known here), gets the default: the
+        input's name, the input and its same-stem companions."""
+        module, reader = self._registry_module(), None
+        if reader_id:
+            try:
+                reader = self._registry().get(reader_id)
+            except ValueError:  # not a reader of this Spindle (a stand-in in tests): the default
+                reader = None
+        try:
+            return module.declared_inputs(reader, path, options)
+        except (OSError, ValueError):
+            return module.declared_inputs(None, path, options)
+
+    def _declared_files(self, declared, input_path, skip):
+        """[(label, sha or "missing")] for every declared file, labelled by its path relative to the input's folder
+        (so a moved copy of the same files keeps its key); a folder stands for every file under it."""
+        input_path = os.path.abspath(input_path)
+        base = os.path.dirname(input_path)
+        out = []
+        for path in declared.files:
+            path = os.path.abspath(path)
+            if path in skip:
+                continue
+            label = "input" if path == input_path else "input " + os.path.relpath(path, base).replace(os.sep, "/")
+            if os.path.isdir(path):
+                out += self._file_inputs(label, path, skip)
+            else:
+                out.append((label, self.hash(path) if os.path.isfile(path) else "missing"))
+        return out
+
     def key(self, job):
         """The job's cache key (hex SHA-256) and what went into it."""
         output = os.path.abspath(job["output"])
@@ -169,7 +225,8 @@ class Cache:
         skip = {p for p in (output, blend, sidecar_path(output)) if p}
         reader = job.get("reader")
         options = {str(k): str(v) for k, v in sorted((job.get("options") or {}).items())}
-        inputs = self._file_inputs("input", job["input"], skip)
+        declared = self.declared(reader, job["input"], options)
+        inputs = self._declared_files(declared, job["input"], skip)
         for key, value in options.items():
             for i, part in enumerate(value.split(";")):
                 if part.strip() and os.path.isfile(part.strip()):
@@ -180,8 +237,10 @@ class Cache:
                 inputs += self._file_inputs(f"env {key}", value, skip)
         if not reader:
             inputs += self._scene_textures(job["input"])
-        parts = {"format": FORMAT_VERSION, "tool": self.tool(reader.split(".", 1)[0] if reader else None),
+        parts = {"key": KEY_VERSION, "format": FORMAT_VERSION,
+                 "tool": self.tool(reader.split(".", 1)[0] if reader else None),
                  "kind": "read" if reader else "scene", "reader": reader, "options": options,
+                 "source": declared.source,
                  "output name": os.path.basename(output), "blend name": os.path.basename(blend) if blend else None,
                  "input path": os.path.abspath(job["input"]) if blend else None, "env": env, "inputs": inputs}
         text = json.dumps(parts, sort_keys=True, separators=(",", ":"))

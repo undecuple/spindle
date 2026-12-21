@@ -20,7 +20,10 @@ sys.path.insert(0, HERE)
 import bpy  # noqa: E402
 
 import fixture  # noqa: E402
+import glb  # noqa: E402
 import kz3_fixture  # noqa: E402
+import rc_fixtures  # noqa: E402
+import test_rc_hd_level  # noqa: E402
 from spindle.core import batch, cache  # noqa: E402
 
 checks = 0
@@ -126,5 +129,50 @@ roles = {}
 for item in store.lookup(store.key(kz3_jobs[1])[0]):
     roles[item["role"]] = roles.get(item["role"], 0) + 1
 check(roles == {"output": 1, "shared texture": 3}, f"the second job's entry: reused, not written ({roles})")
+
+# Readers' declared inputs (cache key version 2). A KZ3 core copied under another name, with its .corestream, is
+# another source: the scene's root is named after it, so the same bytes under a new name are converted again. The
+# copy brings every same-stem file along (the archive too), so only the name differs.
+for ending in (".core", ".corestream", ".psarc"):
+    shutil.copyfile(os.path.join(game, "level" + ending), os.path.join(game, "other" + ending))
+renamed = [{"reader": "kz3.level", "input": os.path.join(game, "level.core"),
+            "output": os.path.join(built, "kz3-renamed.glb"),
+            "options": dict(options, textures=os.path.join(out, "kz3-renamed-textures"))}]
+done, store = run(renamed)
+check(done == 1, f"the KZ3 job converted: {store.stats.line()}")
+renamed[0]["input"] = os.path.join(game, "other.core")
+done, store = run(renamed)
+check(done == 1, f"the same core under another name is converted again, not a hit: {store.stats.line()}")
+names = {n.get("name") for n in glb.read(renamed[0]["output"])["nodes"]}
+check("other" in names and "level" not in names, f"the root is named after the new source: {sorted(names)}")
+
+# An HD level read through engine.ps3 depends on vram.ps3 beside it: a changed image is converted again, and the
+# texture the cached run publishes matches a fresh conversion's.
+hd_root = os.path.join(out, "rc-src")
+level = test_rc_hd_level.write_level(hd_root, test_rc_hd_level.engine_blob(), test_rc_hd_level.vram_blob())
+hd_job = [{"reader": "rc.level", "input": os.path.join(level, "engine.ps3"), "output": os.path.join(built, "hd.glb"),
+           "options": {"game": "rc1", "texture_dir": os.path.join(out, "rc-textures")}}]
+done, store = run(hd_job)
+check(done == 1, f"the HD job converted: {store.stats.line()}")
+with open(os.path.join(level, "vram.ps3"), "wb") as stream:
+    stream.write(rc_fixtures.dxt1_block(7) + rc_fixtures.dxt1_block(2) + bytes(64))
+done, store = run(hd_job)
+check(done == 1, f"a changed vram.ps3 converts the engine.ps3 job again: {store.stats.line()}")
+fresh = [dict(hd_job[0], output=os.path.join(out, "fresh", "hd.glb"),
+              options=dict(hd_job[0]["options"], texture_dir=os.path.join(out, "fresh-textures")))]
+with contextlib.redirect_stdout(io.StringIO()):
+    batch.run(fresh, blender=blender)
+
+
+def folder_bytes(folder):
+    found = {}
+    for name in sorted(os.listdir(folder)):
+        with open(os.path.join(folder, name), "rb") as stream:
+            found[name] = stream.read()
+    return found
+
+
+check(folder_bytes(os.path.join(out, "rc-textures")) == folder_bytes(os.path.join(out, "fresh-textures")),
+      "the cached run's textures match a fresh conversion's")
 
 print(f"blender cache: PASS ({checks} checks)")

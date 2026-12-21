@@ -5,7 +5,7 @@ player's own executable, and returns its placed static meshes, materials and tex
 """
 import os
 
-from ...core.registry import Option, Reader
+from ...core.registry import Inputs, Option, Reader
 from . import level as _level
 from .rttibin import FormatError, Schema, decode
 from .sources import ArchiveSource, FileSource
@@ -68,7 +68,26 @@ def read_level(path, options):
         source.close()
 
 
+STREAM_ENDINGS = (".corestream", ".CoreStream", ".CORESTREAM")  # sources.FileSource.stream
+
+
+def level_inputs(path, options):
+    """What a kz3.level read depends on (registry.Inputs). The source is the main core's name (it names the scene's
+    root and kz3_source) and the shared cores' names; for an archive, the archive's name, the entry and the shared
+    entries. Files: the archive, or each core with its .corestream companions, present or not."""
+    shared = [s.strip() for s in (options.get("shared") or "").split(";") if s.strip()]
+    if path.lower().endswith(".psarc"):
+        names = [options.get("entry") or ""] + shared
+        return Inputs(f"{os.path.basename(path)}: " + "; ".join(names), (path,))
+    cores = [path] + shared
+    files = []
+    for core in cores:
+        files.append(core)
+        files += [os.path.splitext(core)[0] + ending for ending in STREAM_ENDINGS]
+    return Inputs("; ".join(os.path.basename(c) for c in cores), tuple(files))
+
+
 def register_readers(registry):
     registry.add(Reader(id="kz3.level", title="kz3", label="Killzone 3 level core",
-                        extensions=(".core", ".psarc"), read=read_level, options=dict(OPTIONS),
+                        extensions=(".core", ".psarc"), read=read_level, options=dict(OPTIONS), inputs=level_inputs,
                         description="Placed static meshes, materials and DXT textures of one level core"))
