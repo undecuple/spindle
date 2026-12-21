@@ -322,7 +322,7 @@ class BoundsTest(Kz3Case):
 
 
 class GuardTest(Kz3Case):
-    """Guards inside the level builder, planted on the decoded objects (review of host2/spindle-kz3-1220)."""
+    """Guards inside the level builder, planted on the decoded objects (added in review)."""
 
     def level(self):
         from spindle.formats.kz3 import level
