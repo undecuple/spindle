@@ -29,6 +29,29 @@ New to the code? [docs/code-map.md](docs/code-map.md) shows where everything is 
   marked as such. Any other licence needs the maintainers first. Details: [docs/project.md](docs/project.md).
 - Keep commits focused, with plain, descriptive messages.
 
+## Privacy scan
+
+CI scans the commits of every pull request ([.github/workflows/privacy-scan.yml](.github/workflows/privacy-scan.yml)):
+- author and committer are identities listed in [.github/privacy_scan.json](.github/privacy_scan.json);
+- no attribution trailer (such as `Co-Authored-By` or `Signed-off-by`) or "Generated with" line in a commit message or
+  an added line;
+- no private term in a commit message, an added line or the path of an added or renamed file;
+- no secret, by gitleaks with [.gitleaks.toml](.gitleaks.toml).
+
+The scan is open-net's `tools/privacy_scan.py`, run as an outside tool at a pinned commit with Spindle's settings;
+none of its code is in this repository. To run it before pushing:
+
+```sh
+git clone https://github.com/undecuple/open-net ../open-net && git -C ../open-net checkout 066652d4c575b5b9d126292b4669bdc1fe03e55a
+python3 ../open-net/tools/privacy_scan.py --repo . --config .github/privacy_scan.json --range origin/main..HEAD
+```
+
+The private terms are never in the repository. Put them, one per line, in `.privacy-terms` at the top of your
+checkout (git-ignored), pass `--terms FILE`, or set `PRIVACY_TERMS`. A term matches as a case-insensitive substring;
+a line starting with `re:` is a regular expression. Without a list the term check is skipped, with one line saying
+so. A finding names only the place and the term's number, never the term or the matching text. CI's list is the
+`PRIVACY_TERMS` repository secret, which is empty for pull requests from forks; there the other checks still run.
+
 ## Licence
 
 By contributing you agree that your contribution is licensed under GPL-3.0-or-later, as Spindle is.
