@@ -17,6 +17,10 @@ materials, skeletons, skins, animations and instanced placement.
 The same pipeline runs without a window. A port's local build calls it headless, on the player's machine, from the
 player's own files.
 
+Its sibling [Loom](https://github.com/undecuple/loom) builds the port itself: it checks the player's files,
+recompiles the game's code ahead of time into a Godot extension and assembles the Godot project, importing
+Spindle's glTF only after Godot loads it cleanly. Spindle spins the thread; Loom weaves the game.
+
 ## Highlights
 
 - **One neutral scene format.** Readers emit plain data: meshes, materials, skeletons, animations and objects. A validator names the exact place of any problem. The core never sees a game format, and readers never touch Blender.
@@ -45,7 +49,7 @@ flowchart LR
     B --> C["Neutral scene<br/>(validated)"]
     C --> D["Blender scene<br/>inspect · edit"]
     D --> E["glTF 2.0 (.glb)<br/>tuned for Godot"]
-    E --> F["Godot port's<br/>local build"]
+    E --> F["Godot port's local build<br/>(Loom)"]
 ```
 
 ## Platforms
