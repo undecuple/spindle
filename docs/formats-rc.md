@@ -122,6 +122,23 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \
 - **Weights** are stored as byte/255, without rc-blender's renormalisation, with skin `normalize: false`: Blender keeps
   them raw; glTF export normalises `WEIGHTS_0` and flags the mesh `spindle_skin_weights: "raw"` in its extras.
 - **Materials** as for `rc.level` (shader records).
+- **Inline animations (tods)** (`animations`, `on` by default for tods, refused for the other profiles), ported from
+  Insomniac_Blender: the Moby record's count at +0x16 and table of absolute `main.dat` pointers at +0x24 lead to
+  0x3A-byte clip headers (flags +0x02: bit 0 looping, bit 1 additive, bit 2 packed stride, 0x200 delta position and
+  scale; bones +0x04, frames +0x06, name +0x08, rate +0x18, control +0x20, frames +0x24, stride +0x32, reference,
+  16-bit and 8-bit track counts +0x34..+0x38). The control block holds the reference rotations (int16 x4 per bone),
+  reference values, the three track-mask lists (u16: bone << 6, kind << 4 (0 rotation, 1 scale, 2 position),
+  component << 2, marker 2), the 8-bit bases and the blend bytes, each array padded to 16 bytes. Tools of
+  Destruction rules: an 8-bit value is shifted left by two and added to its base with 16-bit wrapping; strides are
+  rounded up to 16 bytes; with no 8-bit tracks and the minimum aligned stride the stored records are (filler, real)
+  pairs, so decoding starts at the second record with the stride doubled and the frame count and rate halved.
+  Positions and scales are int16 / (0x8000 >> shift), with the skeleton's shifts at +0x12 and +0x10. Each clip is a
+  skeleton animation `Actor_<id>_<clip name>` at its frame rate, with a track per animated bone. Track values are the
+  schema's pose values: rest local^-1 x the decoded local transform, where the rest local comes from the same stored
+  bind matrices the skeleton's bones carry (ASSUMPTION: the binds are rigid, as Blender's edit bones hold no scale; a
+  key that is not a TRS is counted in `animation.<n>.not_trs_keys`). Rotation signs are kept continuous between keys.
+  The header's raw values go on the armature object (`animation.<n>.*`); a clip that does not decode is skipped and
+  recorded as `animation.<n>.skipped`.
 - **Not ported:** the cinematic root motion and joint tracks (`actor_builder`, `poses.py`). They need the cinematic
   clips (cameras, shots, object tracks). The schema now has cameras and object animation for them; porting the clips is
   open reader work.
@@ -169,7 +186,7 @@ player's own `DEBUG.DAT` files, given as options.
 |---|---|---|---|
 | Archive topology | Opens any of `level_cached`, `level_uncached`, `level_textures` and overlays the siblings | `level_cached.psarc`, plus the companion `level_textures.psarc` for `texstream.dat` | Unchanged: the reader reads the file it is given and that companion |
 | Moby models, skeletons, weights | All bangles; 0x14/0x1C vertices; palettes | `rc.actor`: the default segment mask, raw weights | Unchanged |
-| Inline Moby animations | 0x3A headers, controls, 16- and 8-bit tracks; ToD rules (8-bit << 2, 16-byte strides, pair frames) | None | To port |
+| Inline Moby animations | 0x3A headers, controls, 16- and 8-bit tracks; ToD rules (8-bit << 2, 16-byte strides, pair frames) | None | Ported: `rc.actor` (`tod_animations.py`) |
 | Ties | 0x3400 headers, 0x40 meshes, shader at +0x28 | Same | Unchanged |
 | UFrag terrain, Tie placements | 0x6200, 0x9240 | Same (positions / 256, row-vector matrices) | Gaps to port: lightmap indices and UVs, UV animations, UFrag ids |
 | Shrubs | 0xB100 descriptors, 0x9540 clusters | None | To port |
@@ -235,6 +252,8 @@ level; every placed object is its child), because the schema's textures have no 
 | actor root | `rc_skin_weights`, `actor.<uid>.skipped`, `actor.<uid>.missing`, `rc_count_actor` | weight convention, models not read and why |
 | actor armature | `source_actor_id`, `source_offset`, `rc_skeleton_offset` | uid (16 hex digits) or row, model and skeleton offsets |
 | actor armature | `rc_bone_flags`, `rc_bind_matrices` | per bone flags (bit 0: no scale inheritance), all bind matrices as stored |
+| tods actor armature | `rc_animation_count`; `animation.<n>.name`, `.animation`, `.source_offset`, `.flags`, `.looping`, `.additive`, `.stored_frames`, `.stored_rate`, `.pair_frames`, `.tracks`, `.linear_speed`, `.not_trs_keys`, `.no_tracks`, `.skipped` | clips read; per clip (table order): its name, the scene animation, the header's raw values, whether the pair rule applied, keys that are not a TRS, or why it was skipped |
+| tods actor root | `rc_animations` | whether inline animations were read |
 | HD actor root | `rc_pack`, `source_sha256`, `actor.<name>.skipped`, `actor.<name>.missing_texture` | pack read, its digest, models not read, textures not supplied |
 | HD actor mesh | `uvless_vertices`, `constant_colour_start` | mesh +0x1A and +0x1C, raw |
 | HD actor mesh | `w0_zero_vertices` | vertex indices (≥ 1) whose first weight byte is 0: the job reads it as 255 |
@@ -345,6 +364,12 @@ writer. No binary blob is copied from anywhere.
   after its child, a weighted and a rigid primitive in segment 0 and an invalid primitive in masked-off segment 1.
   Checks bone order and matrices, joints through the palettes, raw weights, the degenerate triangle and materials.
   Must-fail controls: weights summing to 254, rigid tags not 3k + 1, a byte-swapped tag, an unknown id, an HD profile.
+- `test_rc_tods.py`: the Tools of Destruction parts ported from Insomniac_Blender, on a synthetic `main.dat` with a
+  two-bone Moby. Animations: a pair-frame clip (four stored records, two keys at half rate, a 16-bit position track
+  checked as pose values, the untouched rotation from the control's reference) and an 8-bit clip (base + delta << 2
+  with 16-bit wrapping). Must-fail controls: a track mask with a bad marker (that clip skipped and recorded), an
+  animation count without a table (the actor skipped), `animations=on` for another profile, the mask, wrap, shift and
+  pair rules on their own.
 - `test_rc_hd_actors.py`: resident models in an rc1 and a dlhd engine (a three-bone chain with a degenerate triangle,
   a special texture id, a vertex with no weight and one whose weights sum to 100 with a first weight of 0, checked as
   raw byte/255 and listed in `w0_zero_vertices`; a rigid model; a model weighting a bone past the count), a

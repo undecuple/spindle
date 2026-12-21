@@ -2,7 +2,8 @@
 
 Adapted from rc-blender (commit 7854bda, actors.py: weights, streams, parts, build). The cinematic root motion and
 joint tracks (actors.actor_builder, poses.py) are not ported yet: they need the cinematic clips, which the schema's
-cameras and object animation can now carry (see docs/formats-rc.md).
+cameras and object animation can now carry (see docs/formats-rc.md). For tods, the Mobys' inline animations are
+decoded by tod_animations.py (ported from Insomniac_Blender).
 """
 import math
 from pathlib import Path
@@ -89,8 +90,12 @@ def actor_id(uid, old):
     return str(uid) if old else f"{uid:x}"
 
 
-def build(level, uid, materials, scene, root, label):
-    """Append one actor (armature object, then its skinned mesh object) to the scene."""
+def build(level, uid, materials, scene, root, label, animations=False, names=None):
+    """Append one actor (armature object, then its skinned mesh object) to the scene.
+
+    animations (tods only): also decode the Moby's inline animations (tod_animations.py) as skeleton animations.
+    names: the player's DEBUG.DAT names (tod_names.DebugNames) or None.
+    """
     asset, base = level.models[uid]
     d = asset.data
     (sk,) = read(d, base + (32 if level.old else 40))
@@ -128,12 +133,27 @@ def build(level, uid, materials, scene, root, label):
     if mesh.degenerate:
         built["properties"]["degenerate"] = mesh.degenerate_text()
     scene["meshes"].append(built)
+    clips, clip_props = [], {}
+    if animations:
+        from .tod_animations import actor_animations
+        rests = [matrix for _, _, matrix in bones]
+        clips, clip_props = actor_animations(d, base, sk, count, [parent for _, parent, _ in bones],
+                                             [name for name, _, _ in bones], rests, label)
     rig = {"name": f"Actor_{label}", "skeleton": skel_index, "parent": 0, "properties": {
         "rc_group": "Actor", "source_actor_id": str(uid) if level.old else f"{uid:016x}",
         "source_offset": base, "rc_skeleton_offset": sk,
         # TODO(schema): bone inherit-scale. Flags bit 0 set = the bone does not inherit its parent's scale.
         "rc_bone_flags": " ".join(str(f) for f in flags),
         "rc_bind_matrices": " ".join(neutral.floats(read(d, bind + 64 * j, "16f")) for j in range(count))}}
+    if animations:
+        rig["properties"]["rc_animation_count"] = len(clips)
+        rig["properties"].update(clip_props)
+        for clip in clips:
+            scene["animations"].append({"skeleton": skel_index, **clip})
+    if names is not None:
+        source = names.prototype("moby", uid)
+        if source:
+            rig["properties"]["source_name"] = source
     scene["objects"].append(rig)
     scene["objects"].append({"name": f"Actor_{label}_Skin", "mesh": len(scene["meshes"]) - 1,
                              "armature": len(scene["objects"]) - 1, "parent": len(scene["objects"]) - 1,
@@ -155,6 +175,13 @@ def later_actors(path, options):
     which = (options.get("actors") or "cinematic").lower()
     if which not in ("cinematic", "all"):
         raise ValueError("option actors must be cinematic or all")
+    animations = (options.get("animations") or ("on" if game == "tods" else "off")).lower()
+    if animations not in ("on", "off"):
+        raise ValueError("option animations must be on or off")
+    if animations == "on" and game != "tods":
+        raise ValueError("option animations: inline Moby animations are read for tods only")
+    animations = animations == "on"
+    names = None
     # With id, the cinematics are not needed (and a malformed one must not stop a single-model read).
     level = Level(path, game, clips=which == "cinematic" and not options.get("id"), models=True)
     if options.get("id"):
@@ -172,6 +199,7 @@ def later_actors(path, options):
         "rc_reader": "rc.actor", "rc_game": game, "meters_per_unit": level.units, "source_axes": "Y up",
         "rc_uv_convention": "v flipped: schema v = 1 - source v", "rc_winding": "source order, not re-wound",
         "rc_skin_weights": "byte / 255 as stored, not renormalised (skin normalize false)",
+        "rc_animations": "inline Moby animations, pose values in each bone's rest frame" if animations else "not read",
         "rc_texture_dir": str(folder.path)}}
     scene["objects"].append(root)
     materials = LaterMaterials(scene, root, folder, level)
@@ -181,13 +209,14 @@ def later_actors(path, options):
         if uid not in level.models:
             root["properties"][f"actor.{label}.missing"] = True
             continue
-        mark = (len(scene["skeletons"]), len(scene["meshes"]), len(scene["objects"]))
+        mark = (len(scene["skeletons"]), len(scene["meshes"]), len(scene["objects"]), len(scene["animations"]))
         try:
-            build(level, uid, materials, scene, root, label)
+            build(level, uid, materials, scene, root, label, animations, names)
             built += 1
         except (ValueError, *MALFORMED) as error:
             # One undecodable model is recorded, not fatal; its partial entries are removed.
             del scene["skeletons"][mark[0]:], scene["meshes"][mark[1]:], scene["objects"][mark[2]:]
+            del scene["animations"][mark[3]:]
             reason = str(error) if isinstance(error, ValueError) else f"unreadable: {type(error).__name__} {error}"
             root["properties"][f"actor.{label}.skipped"] = reason
     if not built:

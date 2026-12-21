@@ -73,6 +73,7 @@ def register_readers(registry):
         options={"game": "profile: " + ", ".join(LATER),
                  "actors": "cinematic (default: the actors the level's cinematics use) or all",
                  "id": "one model: its uid (0x... for the asset-lookup profiles) or row index (tods, qfb)",
+                 "animations": "tods: on (default) or off: the Mobys' inline animations",
                  "texture_dir": TEXTURE_DIR}))
     registry.add(Reader(
         id="rc.hd_actor", title="rc", label="R&C HD Moby models", extensions=(".psarc", ".ps3"), read=read_hd_actor,

@@ -1,0 +1,214 @@
+"""Tools of Destruction (tods) parts ported from Insomniac_Blender, on synthetic level caches built here.
+
+Every input is generated from numbers in this file (rc_fixtures writers); no game file is opened.
+"""
+import math
+import os
+import struct
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import rc_fixtures as fx  # noqa: E402
+from rc_fixtures import pack  # noqa: E402
+from test_rc_later_level import shader_record, textures_dat  # noqa: E402
+from spindle.core import schema  # noqa: E402
+from spindle.formats import rc  # noqa: E402
+from spindle.formats.rc import tod_animations  # noqa: E402
+
+VERTEX = 0x80000000            # Moby stream pointers: high bit = vertices.dat section
+
+
+def translation(x, y, z):
+    """Row-vector storage (rows X, Y, Z, T) of a pure translation."""
+    return pack("16f", 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1)
+
+
+def clip_header(at, name, flags, bones, frames, rate, control, frames_at, stride, refs, t16, t8):
+    head = bytearray(0x40)
+    struct.pack_into(">4H", head, 0, 0, flags, bones, frames)
+    struct.pack_into(">I", head, 8, at(name) if name else 0)
+    struct.pack_into(">2f", head, 0x14, 0.0, rate)
+    struct.pack_into(">2I", head, 0x20, at(control) if control else 0, at(frames_at))
+    struct.pack_into(">4H", head, 0x32, stride, refs, t16, t8)
+    return bytes(head)
+
+
+def control_block(rotations, ref_values=(), ref_masks=(), masks16=(), masks8=(), bases8=(), blend=(1, 1)):
+    """A clip control block laid out as the decoder reads it (each array padded to 16 bytes)."""
+    def padded(data):
+        return data + bytes(-len(data) % 16)
+    return (padded(b"".join(pack("4h", *q) for q in rotations)) + padded(pack(f"{len(ref_values)}h", *ref_values))
+            + padded(pack(f"{len(ref_masks)}H", *ref_masks)) + padded(pack(f"{len(masks16)}H", *masks16))
+            + padded(pack(f"{len(masks8)}H", *masks8)) + padded(pack(f"{len(bases8)}h", *bases8))
+            + padded(bytes(blend)))
+
+
+def track(bone, component, kind):
+    """A 16-bit track mask: bone << 6 | kind << 4 | component << 2 | marker 2 (kind 0 rotation, 1 scale, 2 position)."""
+    return bone << 6 | kind << 4 | component << 2 | 2
+
+
+Z90 = (0, 0, 23170, 23170)          # int16 quaternion (x, y, z, w): 90 degrees about z
+IDENTITY = (0, 0, 0, 32767)
+
+
+def tods_main(clips="good", extra=None):
+    """main.dat with one Moby (2 bones, a skinned triangle) and its inline clips, a shader and a texture.
+
+    clips: "good" (a pair-frame clip and an 8-bit clip), "bad_marker" (adds a clip with a bad track mask),
+    "no_table" (animation count without a table). extra(at) -> more sections.
+    """
+    def build(at):
+        moby = bytearray(0xC0)
+        struct.pack_into(">H", moby, 0x18, 1)                               # one bangle (segment)
+        struct.pack_into(">I", moby, 0x20, at(0xD200))                      # skeleton
+        struct.pack_into(">I", moby, 0x28, at(0xD300))                      # segment table
+        struct.pack_into(">2I", moby, 0x34, VERTEX | 0, VERTEX | 0)         # index and vertex streams
+        struct.pack_into(">f", moby, 0x3C, 0.25)                            # vertex scale
+        struct.pack_into(">Q", moby, 0x70, 1)                               # default segment mask
+        count = {"good": 2, "bad_marker": 3, "no_table": 2}[clips]
+        struct.pack_into(">H", moby, 0x16, count)
+        struct.pack_into(">I", moby, 0x24, 0 if clips == "no_table" else at(0xE000))
+        skel = pack("HHIIIHH", 2, 0, at(0xD210), at(0xD220), 0, 0, 8)       # translation shift 8: 1/128
+        hierarchy = pack("Hh4x", 0, -1) + pack("Hh4x", 0, 0)
+        binds = translation(0, 0, 0) + translation(0, 1, 0)
+        prim = pack("IIHHBB2xI12xI", 0, 0, 0, 3, 2, 1, 3, at(0xD600)) + bytes(28)
+        sections = [(0xD100, bytes(moby), 1, 0xC0), (0xD200, skel, 1, len(skel)), (0xD210, hierarchy, 2, 8),
+                    (0xD220, binds, 2, 64), (0xD300, pack("2I", at(0xD400), 1), 1, 8), (0xD400, prim, 1, 64),
+                    (0xD600, pack("2H", 0, 1), 1, 4),
+                    (0x5000, shader_record((at(0x5200), 0, 0, 0), 0, 0, True), 1, 128),
+                    (0x5200, pack("I2xB17xHH", 0, 6, 4, 4) + bytes(4), 1, 32)]
+        table = [at(0xE010), at(0xE020)] + ([at(0xE030)] if clips == "bad_marker" else [])
+        # Clip A: one 16-bit position track (bone 1, x), stride 16 with no 8-bit tracks: stored (filler, real) pairs.
+        head_a = clip_header(at, 0xE100, 4, 2, 4, 30.0, 0xE200, 0xE300, 16, 0, 1, 0)
+        control_a = control_block([IDENTITY, Z90], masks16=[track(1, 0, 2)])
+        frames_a = b"".join(pack("h14x", v) for v in (999, 256, 999, 512))
+        # Clip B: one 8-bit position track (bone 0, y) on base 32700: values base + (delta << 2), 16-bit wrap.
+        head_b = clip_header(at, 0xE110, 4, 2, 3, 30.0, 0xE210, 0xE310, 16, 0, 0, 1)
+        control_b = control_block([IDENTITY, IDENTITY], masks8=[track(0, 1, 2)], bases8=[32700])
+        frames_b = b"".join(pack("b15x", d) for d in (0, 1, 127))
+        sections += [(0xE000, pack(f"{len(table)}I", *table), 1, 4 * len(table)),
+                     (0xE010, head_a, 1, 0x40), (0xE020, head_b, 1, 0x40),
+                     (0xE100, b"walk_cycle\0", 1, 11), (0xE110, b"wrap\0", 1, 5),
+                     (0xE200, control_a, 1, len(control_a)), (0xE210, control_b, 1, len(control_b)),
+                     (0xE300, frames_a, 1, len(frames_a)), (0xE310, frames_b, 1, len(frames_b))]
+        if clips == "bad_marker":
+            head_c = clip_header(at, 0, 4, 2, 2, 30.0, 0xE220, 0xE300, 16, 0, 1, 0)
+            control_c = control_block([IDENTITY, IDENTITY], masks16=[track(1, 0, 2) & ~3])   # marker 0
+            sections += [(0xE030, head_c, 1, 0x40), (0xE220, control_c, 1, len(control_c))]
+        if extra:
+            sections += extra(at)
+        return sections
+    return fx.ighw_with(build)[0]
+
+
+def moby_vertices():
+    """Three 28-byte skinned vertices (palette slots 0/1) and one triangle."""
+    verts = b"".join(pack("3hh4B4B2e8x", x, y, 0, 0, 0, 1, 0, 0, 255 - w, w, 0, 0, 0.0, 0.0)
+                     for x, y, w in ((0, 0, 0), (4, 0, 0), (0, 4, 255)))
+    index = pack("3H", 0, 1, 2)
+    return verts, index
+
+
+def tods_vertices(extra_vertices=b"", extra_index=b""):
+    verts, index = moby_vertices()
+    verts += extra_vertices
+    index += extra_index
+    data, _ = fx.ighw([(0x9000, verts, 1, len(verts)), (0x9100, index, 1, len(index))])
+    return data
+
+
+class TodsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.folder = os.path.join(self.tmp.name, "lv")
+        os.makedirs(self.folder)
+        self.path = os.path.join(self.folder, "level_cached.psarc")
+
+    def cache(self, main, vertices=None, more=()):
+        fx.psarc(self.path, [("l/main.dat", main), ("l/vertices.dat", vertices or tods_vertices()),
+                             ("l/textures.dat", textures_dat())] + list(more))
+
+    def actors(self, **options):
+        return rc.read_actor(self.path, {"game": "tods", "actors": "all",
+                                         "texture_dir": os.path.join(self.tmp.name, "tex"), **options})
+
+
+class TodsAnimationTest(TodsTest):
+    def test_inline_clips(self):
+        self.cache(tods_main())
+        scene = self.actors()
+        schema.validate(scene)
+        rig = scene["objects"][1]
+        props = rig["properties"]
+        self.assertEqual(props["rc_animation_count"], 2)
+        anims = {a["name"]: a for a in scene["animations"]}
+        self.assertEqual(set(anims), {"Actor_0_walk_cycle", "Actor_0_wrap"})
+        walk = anims["Actor_0_walk_cycle"]
+        self.assertEqual(walk["skeleton"], 0)
+        # Pair rule: 4 stored records are 2 real keys (the second of each pair) at half the rate.
+        self.assertEqual(walk["fps"], 15.0)
+        (bone1,) = walk["tracks"]
+        self.assertEqual((bone1["bone"], bone1["frames"]), ("Joint_001", [0, 1]))
+        # 256 and 512 at 1/128: local x 2 and 4; the rest local is (0, 1, 0), so the pose location is (2, 0, 0).
+        self.assertEqual([round(v, 6) for v in bone1["location"][0]], [2.0, 0.0, 0.0])
+        self.assertEqual([round(v, 6) for v in bone1["location"][1]], [4.0, 0.0, 0.0])
+        # Untouched rotation of a non-additive clip: the control's reference rotation (90 degrees about z).
+        w, x, y, z = bone1["rotation"][0]
+        self.assertAlmostEqual(w, math.sqrt(0.5), places=4)
+        self.assertAlmostEqual(z, math.sqrt(0.5), places=4)
+        self.assertTrue(props["animation.0.pair_frames"])
+        self.assertEqual(props["animation.0.stored_frames"], 4)
+        self.assertEqual(props["animation.0.name"], "walk_cycle")
+        wrap = anims["Actor_0_wrap"]
+        self.assertFalse(props["animation.1.pair_frames"])
+        (bone0,) = wrap["tracks"]
+        self.assertEqual(bone0["bone"], "Joint_000")
+        # 32700 + (delta << 2): 32700, 32704 and 32700 + 508 wrapped to -32328; then / 128.
+        self.assertEqual([round(loc[1], 6) for loc in bone0["location"]], [255.46875, 255.5, -252.5625])
+
+    def test_bad_marker_clip_is_recorded(self):
+        self.cache(tods_main("bad_marker"))
+        scene = self.actors()
+        schema.validate(scene)
+        props = scene["objects"][1]["properties"]
+        self.assertEqual(props["rc_animation_count"], 2)                     # the good clips still read
+        self.assertIn("marker", props["animation.2.skipped"])
+
+    def test_animations_off(self):
+        self.cache(tods_main())
+        scene = self.actors(animations="off")
+        self.assertEqual(scene["animations"], [])
+        self.assertNotIn("rc_animation_count", scene["objects"][1]["properties"])
+
+    # Must-fail controls.
+    def test_missing_table_skips_the_actor(self):
+        self.cache(tods_main("no_table"))
+        with self.assertRaisesRegex(ValueError, "No actor"):
+            self.actors()
+
+    def test_animations_only_for_tods(self):
+        self.cache(tods_main())
+        with self.assertRaisesRegex(ValueError, "tods only"):
+            rc.read_actor(self.path, {"game": "qfb", "animations": "on"})
+
+    def test_rules(self):
+        self.assertEqual(tod_animations.mask(track(3, 2, 2)), (3, 2, 2))
+        for raw in (track(3, 2, 2) & ~3, track(0, 0, 3), track(0, 3, 2)):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                tod_animations.mask(raw)
+        self.assertEqual(tod_animations._wrap_i16(32767, 4), -32765)
+        self.assertEqual(tod_animations.recover_shift(0x0800), 8)               # byte-swapped shift
+        head = {"stride": 16, "t16": 1, "t8": 0, "frames": 4, "rate": 30.0, "frames_offset": 0}
+        self.assertEqual(tod_animations.effective(head)[0]["frames"], 2)
+        # Without the pair rule (an 8-bit track present), every stored record is a frame.
+        self.assertEqual(tod_animations.effective({**head, "t8": 1})[0]["frames"], 4)
+
+
+if __name__ == "__main__":
+    unittest.main()
