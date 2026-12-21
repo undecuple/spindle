@@ -7,7 +7,7 @@ placement lives in) comes from the readers.
 | Module | What it does | Needs Blender |
 |---|---|---|
 | `winding.py` | `orient(positions, faces, normals)` makes face winding consistent per island, choosing each island's facing by a vertex-normal vote. `edge_conflicts(faces)` counts edges whose two faces disagree | no |
-| `placement.py` | Patches 4x4 float placement records in place: `f32`, `patch_position`, `patch_basis`, and `basis_editor` for writing an edited Blender object back while keeping source shear | only `basis_editor` |
+| `placement.py` | Patches 4x4 float placement records in place: `f32`, `patch_position`, `patch_basis`, `source_matrix` (decodes and checks a stored source matrix), and `basis_editor` for writing an edited Blender object back while keeping source shear | only `basis_editor` |
 | `readback.py` | `verify(scene)` runs the read-back checks on a built or reopened scene. Also runs as a script on a `.blend` | yes |
 | `rig.py` | `organize_controls(armature, groups)` puts named bone subtrees into bone collections (for example Jaw, then Head) | yes |
 | `sidebar.py` | The *View3D › Sidebar › Spindle* panel, with `spindle.change_scene` and `spindle.select_controls` | yes |
@@ -38,10 +38,20 @@ How it works:
 **Writes are minimal:**
 - an axis whose stored value already rounds to the same float isn't written, which keeps signed zeros;
 - fourth lanes are never touched;
-- non-finite values and singular bases are refused, and the record is left unchanged.
+- non-finite values and singular bases are refused, and the record is left unchanged. `patch_position` checks all
+  three axes before writing any, so a bad Y or Z doesn't leave a new X behind. A stored axis that isn't finite is
+  simply replaced.
 
-**`basis_editor(y_up, key="source_matrix")`** expects the source matrix in `obj[key]` as 16 floats, columns
-first. Readers store it there, in the object's `properties`.
+**`source_matrix(raw)`** decodes a stored source matrix into 16 floats: the readers' space-separated text (properties
+hold no lists) or a sequence of 16 numbers. It raises `ValueError`, naming the problem, for another count, an entry
+that isn't a number, or a non-finite value in the transform (the basis columns' x, y and z, and the position). The
+fourth lanes only need to be numbers, NaN included: a format may keep unrelated data there, such as the u32 in an
+R&C Shrub's +0x3C.
+
+**`basis_editor(y_up, key="source_matrix")`** expects the source matrix in `obj[key]`, columns first, in either form
+`source_matrix` accepts. Readers store it there, in the object's `properties`.
+- It decodes and checks the matrix with `source_matrix` before building or writing anything: a missing or bad
+  matrix raises `ValueError` and the record is left unchanged.
 - It reproduces Blender's import decomposition, so an untouched object writes nothing.
 - An edited object's world-space change is applied to the original basis, so shear that Blender's location,
   rotation and scale can't hold survives.
@@ -237,7 +247,9 @@ The cache folder may be deleted at any time. Run one batch per cache folder at a
 
 ## Tests
 
-`tests/test_tools.py` covers winding, placement and the batch runner in plain Python. `tests/test_compare.py`
+`tests/test_tools.py` covers winding, placement and the batch runner in plain Python. For placement that includes
+a refused position leaving the record byte for byte, and `source_matrix` on the R&C HD reader's own output and on
+bad input (wrong count, non-numbers, NaN or infinity in the transform). `tests/test_compare.py`
 covers the change report on synthetic glTF, `.gltf`, scene, DDS, PNG and sidecar files it writes itself.
 `tests/test_cache.py` covers the conversion cache with a stand-in for Blender:
 - a second run converts nothing;
@@ -266,7 +278,9 @@ changed (converted again, its textures equal to a fresh conversion's).
 - read-back problems are found: a bad material index, a NaN vertex, a stray vertex group;
 - the control groups;
 - the sidebar operators;
-- the placement editor, on a sheared record;
+- the placement editor, on a sheared record and on the R&C HD reader's own output: untouched objects write nothing,
+  an edit writes only the basis and reads back through the reader as edited, and a bad or missing matrix is
+  refused with the record unchanged;
 - the change report on real exports: two exports of the same scene match, and a material edit is reported as
   that material's roughness and nothing else.
 
