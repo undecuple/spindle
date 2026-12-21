@@ -182,6 +182,45 @@ check(ref["file"] == os.path.basename(sidecar) and ref["offset"] == 0 and ref["l
 with open(sidecar, "rb") as stream:
     check(stream.read()[:4] == bytes((64, 128, 255, 255)), "sidecar holds the RGBA8 run")
 check(list(crate[1]["spindle_instance_colors"][:4]) == [64, 128, 255, 255], "raw colours restored after export")
+
+# A failed export leaves the live scene as it was: the sidecar can't be written into a missing folder, so the export
+# stops before any object is touched; a retry under another name then writes its own sidecar and refers to it.
+layers = bpy.context.view_layer
+layers.active_layer_collection = layers.layer_collection
+raw_before = crate[1]["spindle_instance_colors"].to_list()
+render = bpy.context.scene.render
+fps_base_before = render.fps_base
+check(len(raw_before) == 96, f"crate.1 holds a 96-byte colour array ({len(raw_before)})")
+missing = os.path.join(out, "missing-folder", "bad.glb")
+try:
+    export.export_gltf(missing, collection)
+    failed = False
+except OSError:
+    failed = True
+check(failed, "an export into a missing folder fails")
+check(not hasattr(crate[1]["spindle_instance_colors"], "keys")
+      and crate[1]["spindle_instance_colors"].to_list() == raw_before, "colours untouched after the failed export")
+check(layers.active_layer_collection == layers.layer_collection, "the active collection is unchanged")
+check(render.fps_base == fps_base_before, "the scene's fps_base is unchanged")
+check(not os.path.exists(os.path.dirname(missing)), "nothing was created for the failed export")
+try:  # the exporter itself fails this time: its folder would have to be made inside a file
+    export.export_gltf(os.path.join(glb_path, "bad.glb"), collection, instance_colors="inline")
+    failed = False
+except Exception:  # noqa: BLE001 - whatever the exporter raises, the scene must come back
+    failed = True
+check(failed, "an export below a file fails")
+check(crate[1]["spindle_instance_colors"].to_list() == raw_before, "colours restored after a failed inline export")
+check(render.fps_base == fps_base_before, "fps_base restored after a failed inline export")
+retry = os.path.join(out, "retry.glb")
+export.export_gltf(retry, collection)
+retry_ref = {n.get("name"): n for n in glb.read(retry)["nodes"]}["crate.1"]["extras"]["spindle_instance_colors"]
+check(retry_ref["file"] == "retry.instance-colors.bin", f"the retry refers to its own sidecar {retry_ref}")
+with open(export.sidecar_path(retry), "rb") as stream:
+    check(stream.read()[:96] == bytes(raw_before), "the retry wrote its own sidecar")
+check(crate[1]["spindle_instance_colors"].to_list() == raw_before, "colours restored after the retry")
+check(layers.active_layer_collection == layers.layer_collection, "the active collection is put back after export")
+check(render.fps_base == fps_base_before, "fps_base put back after export")
+check(not [n for n in os.listdir(out) if ".spindle-new-" in n], "no temporary sidecar left behind")
 check("baseColorTexture" in materials["checker"]["pbrMetallicRoughness"], "checker has its texture")
 check(close(materials["red"]["pbrMetallicRoughness"]["baseColorFactor"], (0.8, 0.1, 0.1, 1)), "red colour")
 check(materials["cutout"].get("alphaMode") == "MASK", f"cutout alphaMode {materials['cutout'].get('alphaMode')}")
