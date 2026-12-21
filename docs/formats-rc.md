@@ -511,7 +511,9 @@ writer. No binary blob is copied from anywhere.
 - `test_rc_tods.py`: the Tools of Destruction parts ported from Insomniac_Blender, on a synthetic `main.dat` with a
   two-bone Moby. Animations: a pair-frame clip (four stored records, two keys at half rate, a 16-bit position track
   checked as pose values, the untouched rotation from the control's reference) and an 8-bit clip (base + delta << 2
-  with 16-bit wrapping). Must-fail controls: a track mask with a bad marker (that clip skipped and recorded), an
+  with 16-bit wrapping), and frame 0 of an additive (0x02) and a delta (0x200) clip against known binds (bind rotation
+  times reference, the blend-byte exclusion, bind + translation, bind x or + scale), with a plain clip as their
+  control. Must-fail controls: a track mask with a bad marker (that clip skipped and recorded), an
   animation count without a table (the actor skipped), `animations=on` for another profile, the mask, wrap, shift and
   pair rules on their own. Lightmaps and UV animations: a Tie with a lightmap-UV stream, a lit and an unlit placement,
   a UFrag with a main-memory pool entry, a 2x2 ARGB8 pool texture, a UFrag and a Tie UV animation. Must-fail
@@ -526,7 +528,8 @@ writer. No binary blob is copied from anywhere.
   class block of the wrong IGHW version (recorded), a gameplay section of the wrong stride (recorded, no Moby
   empties), a class row that is not dense, a `debug_dat` that is not a file. Materials: the
   shader constants of a crafted record, B8 texels. Must-fail control: B8 in another profile stays unsupported. Environment:
-  a fog and bloom record, a lighting root and a 2x2 main-memory cube. Must-fail controls: a fog with far below near
+  a fog and bloom record, a lighting root, a 2x2 main-memory cube and an 8x8 two-mip cube (every face's texels, so
+  the face stride covers the mip chain). Must-fail controls: a fog with far below near
   (recorded), a cube descriptor without the cube bit and a cube overrunning 0x9650 (each recorded, the cube skipped),
   a cube of unknown format in a short 0x9650 (unsupported, not an overrun). Collision: a
   `collision.dat` with a world and a Tie prototype (slot order, (base + delta) / 1024, a degenerate face set aside,

@@ -8,6 +8,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -146,7 +147,7 @@ def level_vertices(stream=LIGHTMAP_UVS):
 
 
 def level_sections(uv_tag=0x0000, pool_stride=0x20, shrub_bits=0b11, shrub_instances=3, foliage_model=0xA200,
-                   cube_word=0x8506, fog_far=100.0, lightmap_width=2, cube_bytes=None):
+                   cube_word=0x8506, fog_far=100.0, lightmap_width=2, cube_bytes=None, cube_size=2, cube_mips=1):
     def sections(at):
         tie = pack("I11xB4xI8x3f", at(0x3410), 1, 84, 1.0, 1.0, 1.0) + bytes(84)
         mesh = bytearray(64)
@@ -195,9 +196,15 @@ def level_sections(uv_tag=0x0000, pool_stride=0x20, shrub_bits=0b11, shrub_insta
         struct.pack_into(">3I", lighting, 0, 2, 0, 3)
         struct.pack_into(">3f4x3f4x3f4x3f4x3f", lighting, 0x20, 0.1, 0.1, 0.2, 1, 0.9, 0.8, 0.2, 0.2, 0.3,
                          0, 1, 0, 1, 0, 0)
-        # One 2x2 swizzled ARGB8 cube with one mip in main memory (0x9650): six faces of 16 bytes, padded to 128.
-        cube = pack("IHH16xHH4x", 0, 1, cube_word, 2, 2)
-        faces = b"".join(bytes([255, 10 * f, 20, 30] * 4) + bytes(112) for f in range(6))[:cube_bytes]
+        # One swizzled ARGB8 cube in main memory (0x9650), by default 2x2 with one mip: six faces of 16 bytes, padded
+        # to 128. Face f's top mip is ARGB (255, 10 f, 20, 30); its smaller mips are (1, 2, 3, 4).
+        cube = pack("IHH16xHH4x", 0, cube_mips, cube_word, cube_size, cube_size)
+        faces = b""
+        for f in range(6):
+            face = bytes([255, 10 * f, 20, 30] * cube_size ** 2)
+            face += b"".join(bytes([1, 2, 3, 4] * max(1, cube_size >> m) ** 2) for m in range(1, cube_mips))
+            faces += face + bytes(-len(face) % 128)
+        faces = faces[:cube_bytes]
         return [(0x7100, bytes(fog), 1, 0xF0), (0x8B00, bytes(lighting), 1, 0x80), (0x5920, cube, 1, 0x20),
                 (0x9650, faces, 1, len(faces)),
                 (0xB100, shrub + shrub, 2, 0x30), (0x9540, bytes(container), 1, len(container)),
@@ -298,6 +305,52 @@ class TodsAnimationTest(TodsTest):
         self.cache(tods_main())
         with self.assertRaisesRegex(ValueError, "tods only"):
             rc.read_actor(self.path, {"game": "qfb", "animations": "on"})
+
+    def composed(self, flags):
+        """Frame 0 of a one-frame clip decoded against two bones with known binds.
+
+        Bone 0: identity bind, reference rotation 90 degrees about z, blend byte 0, no tracks. Bone 1: bind rotation
+        90 degrees about z, uniform scale 2, translation (3, 1, 0); reference rotation 90 degrees about x, blend byte 1,
+        a 16-bit position-x track of 256 and a scale-x track of 384 (both shift 8: 2.0 and 3.0).
+        """
+        locals_ = [[[1.0, 0, 0, 0], [0, 1.0, 0, 0], [0, 0, 1.0, 0], [0, 0, 0, 1.0]],
+                   [[0, -2.0, 0, 3.0], [2.0, 0, 0, 1.0], [0, 0, 2.0, 0], [0, 0, 0, 1.0]]]
+        control = control_block([Z90, (23170, 0, 0, 23170)], masks16=[track(1, 0, 2), track(1, 0, 1)], blend=(0, 1))
+        data = bytes(16) + control + pack("2h12x", 256, 384)
+        head = {"index": 0, "flags": flags, "bones": 2, "frames": 1, "name": "layer", "rate": 30.0, "control": 16,
+                "frames_offset": 16 + len(control), "stride": 16, "refs": 0, "t16": 2, "t8": 0}
+        frames, animated, _, pairs = tod_animations.decode_clip(data, head, locals_, (8, 8))
+        self.assertFalse(pairs)
+        return frames[0]
+
+    def assertQuat(self, actual, expected):
+        self.assertEqual([round(v, 4) for v in actual], [round(v, 4) for v in expected])
+
+    def test_additive_clip(self):
+        (t0, q0, s0), (t1, q1, s1) = self.composed(0x02 | 0x04)
+        # Bone 0 is untouched with blend byte 0: its bind rotation, not the control's reference.
+        self.assertQuat(q0, [0, 0, 0, 1])
+        self.assertEqual((t0, s0), ([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]))
+        # Bone 1: bind_q x reference (z90 x x90 = (0.5, 0.5, 0.5, 0.5); x90 x z90 would give y = -0.5),
+        # translation bind + value, scale bind x value.
+        self.assertQuat(q1, [0.5, 0.5, 0.5, 0.5])
+        self.assertEqual(t1, [5.0, 1.0, 0.0])
+        self.assertEqual(s1, [6.0, 2.0, 2.0])
+
+    def test_delta_clip(self):
+        (t0, q0, s0), (t1, q1, s1) = self.composed(0x200 | 0x04)
+        # 0x200 without the additive flag: untouched rotations stay at the bind; translation and scale add to it.
+        self.assertQuat(q0, [0, 0, 0, 1])
+        self.assertQuat(q1, [0, 0, math.sqrt(0.5), math.sqrt(0.5)])
+        self.assertEqual(t1, [5.0, 1.0, 0.0])
+        self.assertEqual(s1, [5.0, 2.0, 2.0])
+
+    def test_plain_clip_control(self):
+        # Must-fail control for the two above: with neither flag the values replace the bind's.
+        (t0, q0, s0), (t1, q1, s1) = self.composed(0x04)
+        self.assertQuat(q0, [0, 0, math.sqrt(0.5), math.sqrt(0.5)])
+        self.assertQuat(q1, [math.sqrt(0.5), 0, 0, math.sqrt(0.5)])
+        self.assertEqual((t1, s1), ([2.0, 1.0, 0.0], [3.0, 2.0, 2.0]))
 
     def test_rules(self):
         self.assertEqual(tod_animations.mask(track(3, 2, 2)), (3, 2, 2))
@@ -530,6 +583,18 @@ class TodsEnvironmentTest(TodsTest):
         objects = {o["name"]: o for o in scene["objects"]}
         self.assertEqual(objects["Terrain_0_00000"]["properties"]["cubemap_index"], 0)
 
+    def test_cube_faces_step_over_their_mip_chains(self):
+        # 8x8 with two mips: 256 + 64 bytes per face, padded to 384. With one mip the stride would be 256 and face 1
+        # would start inside face 0's second mip.
+        self.cache(tods_main(extra=level_sections(cube_size=8, cube_mips=2)), level_vertices())
+        scene = self.level()
+        root = scene["objects"][0]["properties"]
+        self.assertEqual(root["rc_count_cubemap"], 1)
+        textures = {t["name"]: t["path"] for t in scene["textures"]}
+        for f, label in enumerate(("px", "nx", "py", "ny", "pz", "nz")):
+            with self.subTest(face=label):
+                self.assertEqual(png_rgba(textures[f"Cube_0_{label}"]), (8, 8, bytes([10 * f, 20, 30, 255]) * 64))
+
     # Must-fail controls.
     def test_implausible_fog_is_recorded(self):
         self.cache(tods_main(extra=level_sections(fog_far=5.0)), level_vertices())
@@ -555,6 +620,25 @@ class TodsEnvironmentTest(TodsTest):
         self.assertEqual(root["cubemap.0.unsupported_format"], 0x89)
         self.assertNotIn("cubemap.0.error", root)
         self.assertEqual(root["rc_count_cubemap"], 0)
+
+
+def png_rgba(path):
+    """(width, height, RGBA8 rows) of a PNG written by textures.png (filter 0 on every row)."""
+    with open(path, "rb") as stream:
+        data = stream.read()
+    at, idat, size = 8, b"", None
+    while at < len(data):
+        (length,), kind = struct.unpack(">I", data[at:at + 4]), data[at + 4:at + 8]
+        body = data[at + 8:at + 8 + length]
+        if kind == b"IHDR":
+            size = struct.unpack(">II", body[:8])
+        elif kind == b"IDAT":
+            idat += body
+        at += 12 + length
+    rows = zlib.decompress(idat)
+    w, h = size
+    assert all(rows[y * (4 * w + 1)] == 0 for y in range(h))
+    return w, h, b"".join(rows[y * (4 * w + 1) + 1:(y + 1) * (4 * w + 1)] for y in range(h))
 
 
 def collision_dat(marker=1, tie_offset=0xC0, reserved=0, world_component=0):
