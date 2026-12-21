@@ -291,6 +291,7 @@ class TodLevel:
     def terrain(self, obj, mesh, props, index, row):
         """UFrag id, lightmap index and UVs (second layer, vertex +0x0C) and UV animation of one terrain row."""
         obj["properties"]["ufrag_id"] = f"{read(self.main.data, row, 'Q')[0]:016x}"
+        obj["properties"]["cubemap_index"] = read(self.main.data, row + 0x59, "B")[0]   # selects a 0x5920 cube
         lightmap, = read(self.main.data, row + 0x4E, "H")
         anim = self.uv["ufrag"].get(index)
         if anim:
@@ -588,7 +589,11 @@ class TodLevel:
 
     def finish(self, materials, gameplay):
         """Shrubs, Foliage, gameplay Mobys and names, after the shared Tie and terrain objects."""
+        from .tod_environment import cubemaps, environment
         self.vegetation(materials)
+        # TODO(schema): lights, fog, world. Kept raw on the root; cube faces written and listed.
+        environment(self.main, self.props)
+        self.props["rc_count_cubemap"] = cubemaps(self.main, self.level.pixels, self.scene, self.folder, self.props)
         if gameplay is None:
             self.props["rc_gameplay"] = "no gameplay.dat in the level cache"
         else:

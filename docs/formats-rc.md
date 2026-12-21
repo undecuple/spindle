@@ -154,6 +154,20 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \
   - **Texture format 1 (B8)**, one 8-bit channel, swizzled, is written as a grey PNG with full alpha (ASSUMPTION:
     a plain value, as Insomniac_Blender decodes it). Read for tods only; code 3 already keeps alpha in the high
     nibble and code 4 is RGB565, the corrections Insomniac_Blender notes.
+  - **Fog, bloom, lights** (`tod_environment.py`; `TODO(schema): lights, fog, world`). The single 0xF0 fog
+    record of 0x7100 and 0x80 lighting root of 0x8B00 are kept as hex (`environment.fog_record`,
+    `environment.lighting_record`) and decoded on the root: fog colour (+0x40) and near, far, amount (+0x4C), bloom
+    when +0x70 is set (mip weight, history, extract scale, exponent, intensity; colour extract +0x8C), lighting
+    version, light-volume count, ambient (+0x20), two directional light colours (+0x30, +0x40) and unit directions
+    towards the lights (+0x50, +0x60). A fog that fails Insomniac_Blender's plausibility check (0 <= near < far,
+    amount within 0..1) is recorded as `environment.fog_implausible`, not dropped. How fog reaches the GPU is not
+    known, so these are authored values, not a visual match.
+  - **Environment cubemaps.** 0x5920 holds 0x20 descriptors with the cube bit (format word bit 2); each cube's six
+    faces (+X, -X, +Y, -Y, +Z, -Z, the OpenGL order) carry their mip chains padded to 128 bytes, in main memory
+    relative to section 0x9650 (location 2) or in textures.dat (location 1). The top mip of each face is written as
+    `Cube_<i>_<px|nx|py|ny|pz|nz>` (Non-Color: the cubes are HDR, RGB a tint and alpha a shared exponent whose scale
+    is not known) and listed on the root (`cubemap.<i>.faces`, `.entry`, `.format`). A UFrag's byte +0x59 selects
+    one (`cubemap_index`). A descriptor without the cube bit, a face that is not square or an overrun is an error.
   - **Gameplay Mobys.** When the cache holds `gameplay.dat`, each 0x48-byte row of its 0x7340 section becomes an
     empty `Moby_0_<n>` (the models are `rc.actor`'s; `moby_index` is the 0xD100 row, `rc.actor`'s `id`): position
     +0x18, ZYX Euler rotation +0x24 (radians, Rz Ry Rx), uniform scale +0x30, Moby index +0x3C. ASSUMPTION (from
@@ -269,8 +283,9 @@ player's own `DEBUG.DAT` files, given as options.
 | Streamed high-res mips | 0x9800 + `texstream.dat`, dimensions doubled | Same | Unchanged |
 | Baked lightmaps | 0x5400 pool; Tie +0x5A and UV stream; UFrag +0x4E and vertex +0x0C | None | Ported: indices, UV layer 1, pool textures written and named (not composited) |
 | Animated UVs | 0x5C00 | None | Ported: raw, in the meshes' properties |
-| Level lights, fog, bloom | 0x7100, 0x8B00 | None | To port (raw, on the root: the schema has no lights) |
-| Environment cubemaps, sky | 0x5920 / 0x9650; 0x8150-0x8170 | None | Not yet |
+| Level lights, fog, bloom | 0x7100, 0x8B00 | None | Ported (`tod_environment.py`): raw and decoded on the root (the schema has no lights) |
+| Environment cubemaps | 0x5920 / 0x9650 | None | Ported: six top-mip faces per cube written and listed |
+| Sky | 0x8150-0x8170 shells | None | Not yet |
 | Collision | `collision.dat` records and quantised prototypes; `kMaterialID` names | None | To port if time allows |
 
 Not taken: the catalogue and its builder, the ISO and PARAM.SFO extraction (`core/iso.py`; Spindle reads the player's
@@ -327,6 +342,9 @@ level; every placed object is its child), because the schema's textures have no 
 | tods Foliage object | `rc_group`, `source_index`, `model_id`, `source_offset`, `source_matrix`, `source_matrix_hex` | row, descriptor offset (hex), row offset, matrix as for Ties |
 | tods Shrub / Foliage mesh | `source`, `degenerate`, `no_indices`, `branch`, `cards`, `branch_lods`, `card_lods` | descriptor fields, set-aside triangles, what was expanded, the LODs not read |
 | tods foliage material | `foliage_texture_index`, `texture_id`, `unsupported_format` | the texture ordinal and record |
+| tods root | `environment.*` | fog and lighting records (hex) and their decoded values, `environment.fog_implausible`, `environment.error` |
+| tods root | `rc_count_cubemap`, `cubemap.<i>.faces`, `.entry`, `.format`, `.unsupported_format`, `.unsupported_location` | cubes written, their face textures, the descriptor and GCM format |
+| tods Terrain object | `cubemap_index` | UFrag +0x59, the cube it uses |
 | tods root | `rc_count_shrub`, `rc_count_foliage`, `rc_count_moby`, `rc_gameplay` | placements read; why there are no gameplay Mobys |
 | tods Moby object | `rc_group` (`Moby`), `source_index`, `moby_index`, `source_offset`, `source_record_hex`, `source_position`, `class_id`, `class_name`, `class_error` | gameplay.dat row, 0xD100 Moby row, row offset and bytes, stored position (metres), class number and name, or why the class block was not read |
 | tods objects, meshes, materials | `source_name`, `source_guid`, `source_zone`, `source_texture_paths` | names from the player's DEBUG.DAT |
@@ -461,7 +479,9 @@ writer. No binary blob is copied from anywhere.
   Mobys: a synthetic level DEBUG.DAT, game-wide DEBUG.DAT and gameplay.dat (class block, ZYX rotation, metres to
   yards, a null class pointer). Must-fail controls: a table with fewer names than records (not used, recorded), a
   class block of the wrong IGHW version (recorded), a class row that is not dense, a `debug_dat` that is not a file. Materials: the
-  shader constants of a crafted record, B8 texels. Must-fail control: B8 in another profile stays unsupported.
+  shader constants of a crafted record, B8 texels. Must-fail control: B8 in another profile stays unsupported. Environment:
+  a fog and bloom record, a lighting root and a 2x2 main-memory cube. Must-fail controls: a fog with far below near
+  (recorded), a cube descriptor without the cube bit.
 - `test_rc_hd_actors.py`: resident models in an rc1 and a dlhd engine (a three-bone chain with a degenerate triangle,
   a special texture id, a vertex with no weight and one whose weights sum to 100 with a first weight of 0, checked as
   raw byte/255 and listed in `w0_zero_vertices`; a rigid model; a model weighting a bone past the count), a

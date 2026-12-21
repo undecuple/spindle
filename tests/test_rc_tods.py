@@ -145,7 +145,8 @@ def level_vertices(stream=LIGHTMAP_UVS):
                          + pack("3H", 0, 1, 2))
 
 
-def level_sections(uv_tag=0x0000, pool_stride=0x20, shrub_bits=0b11, shrub_instances=3, foliage_model=0xA200):
+def level_sections(uv_tag=0x0000, pool_stride=0x20, shrub_bits=0b11, shrub_instances=3, foliage_model=0xA200,
+                   cube_word=0x8506, fog_far=100.0):
     def sections(at):
         tie = pack("I11xB4xI8x3f", at(0x3410), 1, 84, 1.0, 1.0, 1.0) + bytes(84)
         mesh = bytearray(64)
@@ -187,7 +188,19 @@ def level_sections(uv_tag=0x0000, pool_stride=0x20, shrub_bits=0b11, shrub_insta
         place_foliage = bytearray(0xE0)
         place_foliage[:64] = pack("16f", 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 20, 1)
         struct.pack_into(">I", place_foliage, 0xC4, at(foliage_model))
-        return [(0xB100, shrub + shrub, 2, 0x30), (0x9540, bytes(container), 1, len(container)),
+        fog = bytearray(0xF0)
+        struct.pack_into(">6f", fog, 0x40, 0.5, 0.6, 0.7, 10.0, fog_far, 0.8)
+        struct.pack_into(">I2f4x3fI", fog, 0x70, 1, 0.5, 0.9, 0.6, 2.2, 0.6, 1)
+        lighting = bytearray(0x80)
+        struct.pack_into(">3I", lighting, 0, 2, 0, 3)
+        struct.pack_into(">3f4x3f4x3f4x3f4x3f", lighting, 0x20, 0.1, 0.1, 0.2, 1, 0.9, 0.8, 0.2, 0.2, 0.3,
+                         0, 1, 0, 1, 0, 0)
+        # One 2x2 swizzled ARGB8 cube with one mip in main memory (0x9650): six faces of 16 bytes, padded to 128.
+        cube = pack("IHH16xHH4x", 0, 1, cube_word, 2, 2)
+        faces = b"".join(bytes([255, 10 * f, 20, 30] * 4) + bytes(112) for f in range(6))
+        return [(0x7100, bytes(fog), 1, 0xF0), (0x8B00, bytes(lighting), 1, 0x80), (0x5920, cube, 1, 0x20),
+                (0x9650, faces, 1, len(faces)),
+                (0xB100, shrub + shrub, 2, 0x30), (0x9540, bytes(container), 1, len(container)),
                 (0xA200, bytes(foliage), 1, 0xB0), (0x9340, bytes(place_foliage), 1, 0xE0),
                 (0x3400, tie, 1, 0x80), (0x3410, bytes(mesh), 1, 64),
                 (0x9240, placement((10, 0, 0), 0) + placement((0, 0, 10), 0xFFFF), 2, 0x80),
@@ -471,6 +484,39 @@ class TodsNamesTest(TodsTest):
         self.cache(tods_main(extra=level_sections()), level_vertices())
         with self.assertRaisesRegex(ValueError, "debug_dat"):
             self.level(debug_dat=os.path.join(self.tmp.name, "absent.dat"))
+
+
+class TodsEnvironmentTest(TodsTest):
+    def test_fog_lights_and_cubemaps(self):
+        self.cache(tods_main(extra=level_sections()), level_vertices())
+        scene = self.level()
+        schema.validate(scene)
+        root = scene["objects"][0]["properties"]
+        self.assertEqual(root["environment.fog_near_far_amount"], "10 100 0.800000012")
+        self.assertEqual(root["environment.bloom"], "0.5 0.899999976 0.600000024 2.20000005 0.600000024")
+        self.assertIs(root["environment.bloom_colour_extract"], True)
+        self.assertEqual((root["environment.lighting_version"], root["environment.light_volume_count"]), (2, 3))
+        self.assertEqual(root["environment.light0_direction"], "0 1 0")
+        self.assertEqual(len(root["environment.fog_record"]), 0xF0 * 2)
+        self.assertEqual(root["rc_count_cubemap"], 1)
+        self.assertEqual(root["cubemap.0.faces"].split(), [f"Cube_0_{f}" for f in ("px", "nx", "py", "ny", "pz", "nz")])
+        faces = [t for t in scene["textures"] if t["name"].startswith("Cube_0_")]
+        self.assertEqual({t["colorspace"] for t in faces}, {"Non-Color"})
+        with open(faces[1]["path"], "rb") as stream:
+            self.assertEqual(stream.read(8), b"\x89PNG\r\n\x1a\n")
+        objects = {o["name"]: o for o in scene["objects"]}
+        self.assertEqual(objects["Terrain_0_00000"]["properties"]["cubemap_index"], 0)
+
+    # Must-fail controls.
+    def test_implausible_fog_is_recorded(self):
+        self.cache(tods_main(extra=level_sections(fog_far=5.0)), level_vertices())
+        root = self.level()["objects"][0]["properties"]
+        self.assertIs(root["environment.fog_implausible"], True)
+
+    def test_cube_without_cube_bit_fails(self):
+        self.cache(tods_main(extra=level_sections(cube_word=0x8502)), level_vertices())
+        with self.assertRaisesRegex(ValueError, "cube bit"):
+            self.level()
 
 
 class TodsMaterialTest(TodsTest):
