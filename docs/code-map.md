@@ -151,6 +151,7 @@ flowchart LR
 | [`blender_roundtrip.py`](../tests/blender_roundtrip.py) | The core round trip in Blender: build, export, check the GLB, re-import, install and remove the add-on |
 | [`blender_timing.py`](../tests/blender_timing.py) | Clips at several frame rates in one scene keep their source times, keys and durations in the GLB |
 | [`blender_addon.py`](../tests/blender_addon.py) | The installed extension zip: R&C and Killzone 3 imports through its *Game file* operator with and without their required options, the dialog's rows, how its panel is drawn (full labels, path fields with the use-selection button, text wrapped to the panel's width), the use-selection button against a stand-in browser, and the CLI's exit 2 for bad options and malformed input |
+| [`blender_materials.py`](../tests/blender_materials.py) | Texture images and alpha tests in materials: one file in two colour spaces, later imports leaving earlier materials alone |
 | [`blender_tools.py`](../tests/blender_tools.py), [`blender_combine.py`](../tests/blender_combine.py), [`blender_rc.py`](../tests/blender_rc.py) | The helpers (and the change report on real exports), the combiner, and the R&C readers through the core |
 | [`kz3_cli.sh`](../tests/kz3_cli.sh), [`check_kz3_glb.py`](../tests/check_kz3_glb.py) | The Killzone 3 reader through the headless CLI, and checks on what it exported |
 | [`gltf_validate.js`](../tests/gltf_validate.js), [`glb.py`](../tests/glb.py) | The validator over every exported file, and a small GLB reader for test assertions |

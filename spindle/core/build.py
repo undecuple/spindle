@@ -41,13 +41,29 @@ class Space:
         return self.axes @ m
 
 
+def _file_key(path):
+    return os.path.normcase(os.path.realpath(path))
+
+
 def _textures(scene, folder):
+    """One image per texture. An image already in the file is reused only when it is the same file (resolved path)
+    in the same colour space, and a reused image keeps its name and settings: one file used as an sRGB colour and as
+    Non-Color data gets two images, and a later import never changes an image that earlier materials use."""
+    known = {}
+    for image in bpy.data.images:
+        if image.source == "FILE" and image.filepath:
+            path = _file_key(bpy.path.abspath(image.filepath, library=image.library))
+            known.setdefault((path, image.colorspace_settings.name), image)
     images = []
     for tex in scene.get("textures", []):
         path = tex["path"] if os.path.isabs(tex["path"]) else os.path.join(folder, tex["path"])
-        image = bpy.data.images.load(path, check_existing=True)
-        image.name = tex["name"]
-        image.colorspace_settings.name = tex.get("colorspace", "sRGB")
+        key = (_file_key(path), tex.get("colorspace", "sRGB"))
+        image = known.get(key)
+        if image is None:
+            image = bpy.data.images.load(path, check_existing=False)
+            image.name = tex["name"]
+            image.colorspace_settings.name = key[1]
+            known[key] = image
         images.append(image)
     return images
 
