@@ -163,7 +163,10 @@ The validator is the same pinned package as in `nix/flake.nix`, downloaded once 
 against its SHA-512 before use. Blender 4.2 or later runs; a version other than the tested 5.2.2 gets a warning
 (`--strict-version` refuses it). A test fails if `tests/run.py` and the flake ever disagree.
 
-`tests/run.sh` runs the unit tests, then three headless Blender suites:
+`tests/run.sh` runs the same steps inside the Nix shell. The steps come from one inventory, `tests/suites.json`, which
+`nix/flake.nix` reads too: every `tests/test*.py` runs with the unit tests, every `tests/blender_<name>.py` is a
+headless Blender suite of that name, and the other scripts are listed there with what they need. `tests/run.py --list`
+prints the steps. Among the Blender suites:
 - the core round trip: builds a synthetic scene, exports it, checks the GLB, re-imports it, and installs and removes the add-on;
 - the installed add-on zip: imports through its *Game file* operator with each reader's options, and the CLI's exit 2 for bad options;
 - the shared tools;
