@@ -78,20 +78,23 @@ problems = readback.verify(bpy.context.scene, packed=True)
 check(problems == [], f"read-back: {problems}")
 
 bad = os.path.join(out, "bad.blend")
-two = os.path.join(out, "two.gltf")
+# Inputs broken on purpose go in refusals/, which the glTF validator skips.
+refusals = os.path.join(out, "refusals")
+os.makedirs(refusals, exist_ok=True)
+two = os.path.join(refusals, "two.gltf")
 with open(two, "w") as stream:
     json.dump({"asset": {"version": "2.0"}, "scenes": [{}, {}]}, stream)
-nolib = os.path.join(out, "nolib.obj")
+nolib = os.path.join(refusals, "nolib.obj")
 with open(nolib, "w") as stream:
     stream.write("mtllib absent.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
-points = os.path.join(out, "points.obj")
+points = os.path.join(refusals, "points.obj")
 with open(points, "w") as stream:
     stream.write("v 0 0 0\n")
-broken = os.path.join(out, "broken.glb")
+broken = os.path.join(refusals, "broken.glb")
 with open(broken, "wb") as stream:
     stream.write(b"glTF" + bytes(8))
 for source, words in ((two, "more than one scene"), (nolib, "material library"), (points, "no polygon meshes"),
-                      (broken, "invalid GLB"), (os.path.join(out, "notes.txt"), "expected an existing")):
+                      (broken, "invalid GLB"), (os.path.join(refusals, "notes.txt"), "expected an existing")):
     try:
         combine.combine([source], bad)
         check(False, f"{source} was accepted")

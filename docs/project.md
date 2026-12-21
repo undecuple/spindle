@@ -39,6 +39,8 @@ what was used. Every ported file is listed there.
 - A GPL-3.0-only source is allowed, but the file then stays GPL-3.0-only. Say so on its CREDITS.md line, because
   that file can't follow a later GPL version with the rest of Spindle.
 - Any other licence needs the maintainers' decision first.
+- **Test tools** that the Nix checks fetch, pin and run, without copying them into Spindle or shipping them, are
+  credited the same way. The Khronos glTF validator (Apache-2.0) is the one in use.
 
 **Never brought in:** game-derived catalogues or indexes from outside repositories, such as file lists, name or hash
 tables, or offsets taken from game data, even when their code is ported. Readers work from the player's own files.

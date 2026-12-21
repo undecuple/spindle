@@ -21,4 +21,11 @@ kz3=0
 tests/kz3_cli.sh "$out/kz3" >"$out/kz3.log" 2>&1 || kz3=$?
 tail -5 "$out/kz3.log"
 ((status)) || status=$kz3
+# Every glTF file the suites exported must pass the Khronos validator (the nix shell sets SPINDLE_GLTF_VALIDATOR).
+if [[ -n ${SPINDLE_GLTF_VALIDATOR:-} ]]; then
+  gltf=0
+  node tests/gltf_validate.js "$SPINDLE_GLTF_VALIDATOR" "$out" >"$out/gltf-validator.log" 2>&1 || gltf=$?
+  tail -1 "$out/gltf-validator.log"
+  ((gltf == 0)) || { grep -E "^  error" "$out/gltf-validator.log" | head -20; ((status)) || status=$gltf; }
+fi
 exit "$status"

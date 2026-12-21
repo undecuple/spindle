@@ -139,6 +139,12 @@ Every headless Blender suite is a file `tests/blender_<name>.py`, run by `tests/
 by `nix flake check` (`roundtrip`, `tools`, `rc`, ...). A title's new suite is picked up by both without editing
 `nix/`.
 
+**glTF validation.** Each suite's flake check runs the Khronos glTF validator (`tests/gltf_validate.js`, pinned in
+`nix/flake.nix`) over every `.glb` and `.gltf` the suite exported, and any error fails the check. `tests/run.sh`
+does the same inside the nix shell. Inputs that are broken on purpose live in a `refusals/` folder, which is
+skipped. The one warning the exports give, `NODE_SKINNED_MESH_NON_ROOT`, is how Blender's exporter places a skinned
+mesh under its armature node. The glTF spec allows it, because a skinned mesh ignores its parent's transform.
+
 **The scene.** `tests/fixture.py` writes a synthetic Y-up scene:
 - three instanced crates with a generated checker texture, plus red and cut-out materials;
 - a skinned column on a three-bone chain;
