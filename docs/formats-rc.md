@@ -152,9 +152,10 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \
     row-vector matrix at +0x00 and the descriptor pointer at +0xC4 (an unknown descriptor is `foliage.error`).
     Objects are `Foliage_0_<n>` with the matrix kept as for Ties.
   - **Shader constants** (`shader_constants`): besides the raw record, tods materials record the Tie use bits
-    (+0x10: 0x01 parallax, 0x02 packed, 0x04 cube reflection, 0x08 normal map, 0x10 detail map) as `tod_use_bits`,
-    the control bytes +0x12..+0x13, constant group 1 (+0x30), the reflection tint (+0x40), the parallax scale and
-    bias (+0x50, +0x54) and the detail tiling (+0x58, also the `Detail` slot's `source.uv_tiling`). They follow
+    (+0x10: 0x01 parallax, 0x02 packed, 0x04 cube reflection, 0x08 normal map, 0x10 detail map) as `tod_use_bits`
+    and the whole byte in hex as `tod_use_bits_value` (bits 0x20-0x80 have no name), the control bytes
+    +0x12..+0x13, constant group 1 (+0x30), the reflection tint (+0x40), the parallax scale and bias (+0x50, +0x54)
+    and the detail tiling (+0x58, also the `Detail` slot's `source.uv_tiling`). They follow
     ReLunacy's reading as Insomniac_Blender records them; none is composited (the detail and parallax graphs are not
     verified). The render modes are read as before; they agree with Insomniac_Blender's table (0 opaque, 1/3/6
     blend, 2 additive, 4/5 clip).
@@ -366,7 +367,7 @@ level; every placed object is its child), because the schema's textures have no 
 | later root | `placement_sha256`, `meters_per_unit`, `source_axes`, `rc_companion` | digest of main.dat/zones.dat, units, axes, companion archive name |
 | later material | `shader_id`, `render_mode`, `shader_flags`, `program_id` | shader uid, raw mode and flags bytes, six-slot program id |
 | later material | `source_shader_record` | the 128-byte shader record, hex |
-| tods material | `tod_use_bits`, `tod_control_bytes`, `tod_constants_1`, `tod_reflection_tint`, `tod_parallax_scale`, `tod_parallax_bias`, `tod_detail_tiling` | decoded shader constants (recorded, not composited) |
+| tods material | `tod_use_bits`, `tod_use_bits_value`, `tod_control_bytes`, `tod_constants_1`, `tod_reflection_tint`, `tod_parallax_scale`, `tod_parallax_bias`, `tod_detail_tiling` | decoded shader constants (recorded, not composited) |
 | later material | `texture_id`, `normal_id`, ... `effect_b_id` | texture key per slot (hex) or `none` |
 | later texture slot `source` | `slot`, `texture_key` | binding index (0 Diffuse to 5 Effect B), texture key (hex) |
 | later texture slot `source` | `normal_encoding` (Normal), `roughness_from` (Packed) | see above |

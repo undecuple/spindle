@@ -723,10 +723,11 @@ class TodsCollisionTest(TodsTest):
 class TodsMaterialTest(TodsTest):
     def test_shader_constants(self):
         record = bytearray(0x80)
-        struct.pack_into(">BBH", record, 0x10, 0x19, 4, 0x0102)
+        struct.pack_into(">BBH", record, 0x10, 0x99, 4, 0x0102)               # 0x80 has no name
         struct.pack_into(">4f4f3f", record, 0x30, 1, 2, 3, 4, 0.5, 0.25, 1, 0, 0.02, -0.01, 12.0)
         props = tod_level.shader_constants(bytes(record), 0)
         self.assertEqual(props["tod_use_bits"], "parallax normal_map detail_map")
+        self.assertEqual(props["tod_use_bits_value"], "99")                       # the unnamed bit is kept
         self.assertEqual(props["tod_control_bytes"], "0102")
         self.assertEqual(props["tod_reflection_tint"], "0.5 0.25 1 0")
         self.assertEqual(props["tod_detail_tiling"], 12.0)

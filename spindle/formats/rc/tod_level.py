@@ -98,13 +98,15 @@ def shader_constants(data, p):
     """Decoded Tools of Destruction shader values (record at p, 0x80 bytes) for the material's properties.
 
     +0x10 is the Tie use-bits byte the Tie renderer picks a fragment shader with (0x01 parallax, 0x04 cube
-    reflection, 0x08 normal map, 0x10 detail map; 0x02 only occurs with a packed texture); +0x12 and +0x13 are
+    reflection, 0x08 normal map, 0x10 detail map; 0x02 only occurs with a packed texture; the whole byte is kept in
+    tod_use_bits_value, so bits 0x20-0x80, which have no name, are not lost); +0x12 and +0x13 are
     unknown control bytes; +0x30 is Tie shader constant group 1, +0x40 the reflection tint, +0x50 the parallax scale,
     the parallax bias and the detail-map UV tiling (ReLunacy's reading, as Insomniac_Blender records it). None is
     composited: the Tools of Destruction detail and parallax graphs are not verified.
     """
     bits, _, controls = read(data, p + 0x10, "BBH")
     return {"tod_use_bits": " ".join(name for bit, name in USE_BITS if bits & bit) or "none",
+            "tod_use_bits_value": f"{bits:02x}",
             "tod_control_bytes": f"{controls:04x}",
             "tod_constants_1": neutral.floats(read(data, p + 0x30, "4f")),
             "tod_reflection_tint": neutral.floats(read(data, p + 0x40, "4f")),
