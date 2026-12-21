@@ -22,6 +22,7 @@ and what they come from are listed in [CREDITS.md](../CREDITS.md); the compariso
 | `rc.level` | HD (`rc1`, `rc2`, `rc3`, `dlhd`): `PS3arc.psarc` or an extracted `levelN` folder. Later (`tods`, `qfb`, `acit`, `a4o`, `ffa`, `nexus`): a level's `level_cached.psarc` | `game` (required), `level` (HD only; default: the lowest in the source), `texture_dir`, `debug_dat` and `game_debug_dat` (tods) |
 | `rc.actor` | Later profiles: a level's `level_cached.psarc` | `game` (required), `actors` (`cinematic`, the default, or `all`), `id`, `texture_dir`, `animations` and `debug_dat` (tods) |
 | `rc.hd_actor` | HD profiles: `PS3arc.psarc` or an extracted `levelN` folder | `game` (required), `level`, `pack` (`engine`, the default, `mobyloadN` or `gameplay_mission_classes[N]`), `id`, `texture_dir` |
+| `rc.collision` | tods: the level archive holding `collision.dat`, or the extracted `collision.dat` | `game` (`tods`), `game_debug_dat` |
 
 `game` is one of the ten profiles: `rc1`, `rc2`, `rc3`, `dlhd` (the HD collection layout) and `tods`, `qfb`, `acit`,
 `a4o`, `ffa`, `nexus` (the later IGHW layout). Options arrive as strings, as from `--option KEY=VALUE`.
@@ -258,6 +259,34 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \
 - **Not ported:** `Packs.resolve` (choosing a mission pack for a cinematic cast), `dl_frame` and `pose_samples` (HD
   cinematic joint frames). They belong with the cinematic clips.
 
+### `rc.collision`, Tools of Destruction
+
+Ported from Insomniac_Blender (`tod_collision.py`). `collision.dat` is a raw big-endian resource (not IGHW). Header
+(0x80): record table +0x00 (0x80), record count +0x04, prototype blob +0x08 (right after the records), its length
++0x0C and end +0x30. Records (0x80): three padded basis rows, a translation with w 1, a bounding sphere, an AABB,
+flags << 24 | component index at +0x70 (flags 0x00: world collision, component 0; 0x20: Tie collision), prototype
+offset +0x74, collision group +0x78, prototype extent +0x7A, a reserved zero +0x7C. A prototype (quantisation marker
+1, base offset 0x60) holds a signed int32 base at +0x60 and, from +0x70, groups of eight u16 X, Y and Z deltas whose
+slots hold vertices 0, 4, 1, 5, 2, 6, 3, 7; a coordinate is (base + delta) / 1024 in yards (source units;
+`units.scale` 0.9144). Face words: A = bits 18-26, B = bits 9-17, C = bits 0-8, surface flags = bits 27-31 (bit 0:
+the player cannot wall-jump from it); one `kMaterialID` byte per face follows the faces (16-byte aligned). The
+face-word layout was first decoded by @sowelilili; ReLunacy traced flag bit 0 and documented the material bytes and
+the slot order, as Insomniac_Blender notes.
+
+- One mesh per prototype (`Collision_<offset hex>`), one object per record (`Collision_Terrain_<n>` or
+  `Collision_Tie_<n>`), the stored rows transposed into the placement's columns, with the record as hex.
+- **Every source face is kept.** Insomniac_Blender drops repeated-index, zero-area and duplicate faces; here a face
+  with a repeated vertex is set aside in the mesh's `degenerate` (the schema needs distinct vertices) and all others
+  stay, in source order (`exact`).
+- Each face's material is `Collision_<material byte>_<surface flags>`, with `collision_material_id`,
+  `surface_flags`, `no_wall_jump` and, from the player's game-wide `DEBUG.DAT` (`game_debug_dat`), the `kMaterialID`
+  name (`collision_material_name`; that row is head-flagged: values 1-8 are a hand-written head and the generated
+  list restarts at 9). The per-face values are also kept in the mesh's `surface_flags` and `material_ids`.
+- Insomniac_Blender's checks are kept as errors: records and blob where the header puts them, finite values, zero
+  padding and translation w 1, a non-negative radius, an ordered box, flags 0x00 or 0x20, no component index on
+  world records, aligned prototype ranges, one prototype not shared between world and Tie records or extents,
+  marker 1, base offset 0x60, face and material data where the vertex count puts them, indices below the vertex count.
+
 ## Tools of Destruction: Insomniac_Blender comparison
 
 Insomniac_Blender 0.7.9 targets the USA `BCUS98127` v02.00 disc. Its Tools of Destruction chain was compared with
@@ -286,7 +315,7 @@ player's own `DEBUG.DAT` files, given as options.
 | Level lights, fog, bloom | 0x7100, 0x8B00 | None | Ported (`tod_environment.py`): raw and decoded on the root (the schema has no lights) |
 | Environment cubemaps | 0x5920 / 0x9650 | None | Ported: six top-mip faces per cube written and listed |
 | Sky | 0x8150-0x8170 shells | None | Not yet |
-| Collision | `collision.dat` records and quantised prototypes; `kMaterialID` names | None | To port if time allows |
+| Collision | `collision.dat` records and quantised prototypes; `kMaterialID` names | None | Ported: new reader `rc.collision` (`tod_collision.py`), every face kept |
 
 Not taken: the catalogue and its builder, the ISO and PARAM.SFO extraction (`core/iso.py`; Spindle reads the player's
 own extracted files), the Blender node graphs, drivers and lamps (the core's job), and Insomniac_Blender's removal of
@@ -342,6 +371,10 @@ level; every placed object is its child), because the schema's textures have no 
 | tods Foliage object | `rc_group`, `source_index`, `model_id`, `source_offset`, `source_matrix`, `source_matrix_hex` | row, descriptor offset (hex), row offset, matrix as for Ties |
 | tods Shrub / Foliage mesh | `source`, `degenerate`, `no_indices`, `branch`, `cards`, `branch_lods`, `card_lods` | descriptor fields, set-aside triangles, what was expanded, the LODs not read |
 | tods foliage material | `foliage_texture_index`, `texture_id`, `unsupported_format` | the texture ordinal and record |
+| collision root | `rc_reader`, `rc_game`, `source_sha256`, `meters_per_unit`, `rc_count_collision_terrain`, `rc_count_collision_tie` | reader, digest of collision.dat, units, records read |
+| collision object | `rc_group`, `source_index`, `source_offset`, `collision_flags`, `component_index`, `collision_group`, `prototype_offset`, `source_record_hex` | the record's fields and bytes |
+| collision mesh | `source`, `surface_flags`, `material_ids`, `degenerate` | prototype fields; per face, in source order, the flags and material bytes; faces set aside |
+| collision material | `collision_material_id`, `surface_flags`, `no_wall_jump`, `collision_material_name` | the face class the material stands for |
 | tods root | `environment.*` | fog and lighting records (hex) and their decoded values, `environment.fog_implausible`, `environment.error` |
 | tods root | `rc_count_cubemap`, `cubemap.<i>.faces`, `.entry`, `.format`, `.unsupported_format`, `.unsupported_location` | cubes written, their face textures, the descriptor and GCM format |
 | tods Terrain object | `cubemap_index` | UFrag +0x59, the cube it uses |
@@ -481,7 +514,11 @@ writer. No binary blob is copied from anywhere.
   class block of the wrong IGHW version (recorded), a class row that is not dense, a `debug_dat` that is not a file. Materials: the
   shader constants of a crafted record, B8 texels. Must-fail control: B8 in another profile stays unsupported. Environment:
   a fog and bloom record, a lighting root and a 2x2 main-memory cube. Must-fail controls: a fog with far below near
-  (recorded), a cube descriptor without the cube bit.
+  (recorded), a cube descriptor without the cube bit. Collision: a
+  `collision.dat` with a world and a Tie prototype (slot order, (base + delta) / 1024, a degenerate face set aside,
+  materials per byte and flags, a head-flagged kMaterialID row). Must-fail controls: quantisation marker 2, a
+  prototype shared by world and Tie records, non-zero reserved prototype data, a world record with a component index,
+  another profile.
 - `test_rc_hd_actors.py`: resident models in an rc1 and a dlhd engine (a three-bone chain with a degenerate triangle,
   a special texture id, a vertex with no weight and one whose weights sum to 100 with a first weight of 0, checked as
   raw byte/255 and listed in `w0_zero_vertices`; a rigid model; a model weighting a bone past the count), a

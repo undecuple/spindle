@@ -60,6 +60,13 @@ def read_hd_actor(path, options):
     return hd_actors(path, options)
 
 
+@_guard
+def read_collision(path, options):
+    options = _game(options, ("tods",))
+    from .tod_collision import collision
+    return collision(path, options)
+
+
 def register_readers(registry):
     registry.add(Reader(
         id="rc.level", title="rc", label="R&C level", extensions=(".psarc", ".ps3"), read=read_level,
@@ -87,3 +94,9 @@ def register_readers(registry):
                  "level": "level number (default: the lowest in the source)",
                  "pack": "engine (default), mobyloadN or gameplay_mission_classes[N]",
                  "id": "one model by its id", "texture_dir": TEXTURE_DIR}))
+    registry.add(Reader(
+        id="rc.collision", title="rc", label="R&C level collision (Tools of Destruction)",
+        extensions=(".psarc", ".dat"), read=read_collision,
+        description="Collision meshes and their placements from a Tools of Destruction level's collision.dat",
+        options={"game": "profile: tods",
+                 "game_debug_dat": "BUILT/GAME/DEBUG.DAT from your own copy, for kMaterialID names (optional)"}))

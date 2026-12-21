@@ -17,7 +17,7 @@ from rc_fixtures import pack  # noqa: E402
 from test_rc_later_level import shader_record, textures_dat  # noqa: E402
 from spindle.core import schema  # noqa: E402
 from spindle.formats import rc  # noqa: E402
-from spindle.formats.rc import tod_animations, tod_level  # noqa: E402
+from spindle.formats.rc import tod_animations, tod_collision, tod_level  # noqa: E402
 
 VERTEX = 0x80000000            # Moby stream pointers: high bit = vertices.dat section
 
@@ -517,6 +517,86 @@ class TodsEnvironmentTest(TodsTest):
         self.cache(tods_main(extra=level_sections(cube_word=0x8502)), level_vertices())
         with self.assertRaisesRegex(ValueError, "cube bit"):
             self.level()
+
+
+def collision_dat(marker=1, tie_offset=0xC0, reserved=0, world_component=0):
+    """A collision.dat with two copies of a four-vertex prototype (three faces, one degenerate): one for a world
+    record, one (at tie_offset) for a Tie record."""
+    proto = bytearray(0xC0)
+    struct.pack_into(">8H", proto, 0, 4, 0x60, marker, 3, 0xA0, 0, 0xB0, reserved)
+    struct.pack_into(">3i", proto, 0x60, 1024, 0, -1024)
+    vertices = ((0, 0, 0), (1024, 0, 0), (1024, 2048, 0), (0, 2048, 512))
+    for axis in range(3):
+        line = [0] * 8
+        for v, xyz in enumerate(vertices):
+            line[tod_collision.SLOTS[v]] = xyz[axis]
+        struct.pack_into(">8H", proto, 0x70 + 16 * axis, *line)
+    words = ((1 << 27) | (0 << 18) | (1 << 9) | 2, (0 << 18) | (2 << 9) | 3, (0 << 18) | (0 << 9) | 1)
+    struct.pack_into(">3I", proto, 0xA0, *words)
+    struct.pack_into(">3B", proto, 0xB0, 5, 6, 5)
+    head = bytearray(0x80)
+    struct.pack_into(">4I", head, 0, 0x80, 2, 0x180, 0x180)
+    struct.pack_into(">2f", head, 0x20, 40.0, 0.025)
+    struct.pack_into(">I", head, 0x30, 0x300)
+
+    def record(flags, component, offset, t):
+        rec = bytearray(0x80)
+        struct.pack_into(">12f4f4f3f4x3f", rec, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, *t, 1, 0, 0, 0, 2,
+                         -1, -1, -1, 1, 1, 1)
+        struct.pack_into(">IIHH", rec, 0x70, flags << 24 | component, offset, 3, 0xC0)
+        return bytes(rec)
+    return (bytes(head) + record(0, world_component, 0, (0, 0, 0)) + record(0x20, 5, tie_offset, (10, 0, 0))
+            + bytes(proto) * 2)
+
+
+class TodsCollisionTest(TodsTest):
+    def read(self, data, **options):
+        fx.psarc(self.path.replace("level_cached", "level_uncached"), [("l/collision.dat", data)])
+        return rc.read_collision(self.path.replace("level_cached", "level_uncached"), {"game": "tods", **options})
+
+    def test_collision(self):
+        game = os.path.join(self.tmp.name, "game_DEBUG.DAT")
+        section, ptr = strings_section(0x10, ["kEnumLookups", "kMaterialID", "NONE", "MATERIAL_5"])
+
+        def build(at):
+            lookups = pack("2I", ptr(at, "kEnumLookups"), ptr(at, "kMaterialID"))
+            values = pack("7I", ptr(at, "NONE"), 0, 0, 0, 0, ptr(at, "MATERIAL_5"), 0)
+            rows = pack("4I", at(0x20), 2, 2, 0) + pack("4I", at(0x30), 7, 2, 0x01000000)   # head-flagged row
+            return [section, (0x20, lookups, 1, 8), (0x30, values, 1, 28), (0x25600, rows, 2, 0x10)]
+        with open(game, "wb") as stream:
+            stream.write(fx.ighw_with(build)[0])
+        scene = self.read(collision_dat(), game_debug_dat=game)
+        schema.validate(scene)
+        self.assertEqual(scene["units"], {"up": "Y", "scale": 0.9144})
+        self.assertEqual([m["name"] for m in scene["meshes"]], ["Collision_00000000", "Collision_000000c0"])
+        mesh = scene["meshes"][0]
+        # Slot order 0, 4, 1, 5, ...: vertex 1 is in slot 2. (base + delta) / 1024 yards.
+        self.assertEqual(mesh["positions"][1], [2.0, 0.0, -1.0])
+        self.assertEqual(mesh["positions"][3], [1.0, 2.0, -0.5])
+        self.assertEqual(mesh["faces"], [[0, 1, 2], [0, 2, 3]])
+        self.assertEqual(mesh["properties"]["degenerate"].split()[:3], ["0", "0", "1"])
+        self.assertEqual((mesh["properties"]["surface_flags"], mesh["properties"]["material_ids"]), ("1 0 0", "5 6 5"))
+        mats = [scene["materials"][m] for m in mesh["face_materials"]]
+        self.assertEqual([m["name"] for m in mats], ["Collision_5_1", "Collision_6_0"])
+        self.assertIs(mats[0]["properties"]["no_wall_jump"], True)
+        self.assertEqual(mats[0]["properties"]["collision_material_name"], "MATERIAL_5")
+        objects = {o["name"]: o for o in scene["objects"]}
+        tie = objects["Collision_Tie_000001"]
+        self.assertEqual((tie["translation"], tie["properties"]["component_index"]), ([10.0, 0.0, 0.0], 5))
+        self.assertEqual((objects["Collision_Terrain_000000"]["mesh"], tie["mesh"]), (0, 1))
+
+    # Must-fail controls.
+    def test_bad_prototype_and_records_fail(self):
+        for data, error in ((collision_dat(marker=2), "quantisation marker 2"),
+                            (collision_dat(tie_offset=0), "shared with other flags"),
+                            (collision_dat(reserved=1), "reserved"),
+                            (collision_dat(world_component=3), "component 3")):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                self.read(data)
+
+    def test_only_tods(self):
+        with self.assertRaisesRegex(ValueError, "option game"):
+            rc.read_collision(self.path, {"game": "a4o"})
 
 
 class TodsMaterialTest(TodsTest):
