@@ -1,7 +1,9 @@
 """CREDITS.md agrees with the files' own headers (docs/project.md, "Outside code and references").
 
 Spindle's own files carry no copyright header, so any file with one is outside code and must be listed in CREDITS.md
-with an allowed licence; a GPL-3.0-only file must say so. Run with the other unit tests."""
+with an allowed licence; a GPL-3.0-only file must say so. Every image and font file needs its own CREDITS.md line too,
+naming CC-BY-4.0 or a code licence and a source after "from" (Spindle's own art: GPL-3.0-or-later, from this
+repository); art needs no header. Run with the other unit tests."""
 import os
 import re
 import shutil
@@ -10,6 +12,10 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LICENCES = ("MIT", "GPL-3.0-or-later", "GPL-3.0-only")
+ART_LICENCES = ("CC-BY-4.0",) + LICENCES
+ART_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tga", ".svg", ".ico", ".dds", ".ktx", ".ktx2", ".exr",
+           ".hdr", ".ttf", ".otf", ".woff", ".woff2", ".fnt"}
+FROM = re.compile(r",\s*from\s+\S")
 SKIP_DIRS = {".git", "__pycache__", "local", "out"}
 SKIP_FILES = {"LICENSE", "CREDITS.md"}
 HEADER_LINES = 40
@@ -37,6 +43,25 @@ def headed_files(root):
     return found
 
 
+def art_files(root):
+    """Relative paths of every image and font file (the same folders as the header scan)."""
+    found = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+        for name in sorted(files):
+            if os.path.splitext(name)[1].lower() in ART_EXT:
+                found.append(os.path.relpath(os.path.join(folder, name), root).replace(os.sep, "/"))
+    return found
+
+
+def is_art(rel):
+    return os.path.splitext(rel)[1].lower() in ART_EXT
+
+
+def names(rest, allowed):
+    return [n for n in allowed if re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w.-])", rest)]
+
+
 def listed_files(credits_text):
     """{path: rest of line} for every ported-file line in CREDITS.md (example lines in backticks are skipped)."""
     out = {}
@@ -61,12 +86,20 @@ def check(root):
             problems.append(f"{rel}: has a copyright or SPDX header but is not listed in CREDITS.md")
         elif ONLY.search(head) and "GPL-3.0-only" not in listed[rel]:
             problems.append(f"{rel}: its header is GPL-3.0-only; mark its CREDITS.md line GPL-3.0-only")
+    for rel in art_files(root):
+        if rel not in listed:
+            problems.append(f"{rel}: an image or font with no CREDITS.md line (licence and source)")
     for rel, rest in listed.items():
         if not os.path.isfile(os.path.join(root, rel)):
             problems.append(f"{rel}: listed in CREDITS.md but missing")
-        elif rel not in headed:
+        elif rel not in headed and not is_art(rel):
             problems.append(f"{rel}: listed in CREDITS.md but has lost its original header")
-        if not any(re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w.-])", rest) for name in LICENCES):
+        if is_art(rel):
+            if not names(rest, ART_LICENCES):
+                problems.append(f"{rel}: CREDITS.md line names none of {', '.join(ART_LICENCES)}")
+            if not FROM.search(rest):
+                problems.append(f"{rel}: CREDITS.md line gives no source (\"..., from SOURCE\")")
+        elif not names(rest, LICENCES):
             problems.append(f"{rel}: CREDITS.md line names none of {', '.join(LICENCES)}")
     return problems
 
@@ -125,6 +158,30 @@ class Credits(unittest.TestCase):
             with self.subTest(line=line):
                 self.write("CREDITS.md", f"# Credits\n  - `spindle/ported.py`: {line}\n")
                 self.assertIn("names none of", " ".join(check(self.tmp)))
+
+    def test_art_needs_a_credit_line(self):
+        os.makedirs(os.path.join(self.tmp, "docs"))
+        self.write("docs/logo.png", "fake")
+        self.write("docs/Font.TTF", "fake")
+        text = " ".join(check(self.tmp))
+        self.assertIn("docs/logo.png: an image or font with no CREDITS.md line", text)
+        self.assertIn("docs/Font.TTF: an image or font", text)
+        self.write("CREDITS.md", "\n## Art\n- `docs/logo.png`: CC-BY-4.0, from https://example.invalid (Someone)\n"
+                   "- `docs/Font.TTF`: GPL-3.0-or-later, from this repository\n", "a")
+        self.assertEqual(check(self.tmp), [])                          # art needs no header
+
+    def test_art_licence_and_source_are_checked(self):
+        os.makedirs(os.path.join(self.tmp, "art"))
+        for name in ("a.png", "b.svg", "c.woff2"):
+            self.write(f"art/{name}", "x")
+        self.write("spindle/ported.py", "# Copyright (c) 2026 Someone\n")
+        self.write("CREDITS.md", "\n## Art\n- `art/a.png`: CC-BY-SA-4.0, from somewhere\n- `art/b.svg`: CC-BY-4.0\n"
+                   "- `art/c.woff2`: CC-BY-4.0, from the font's site\n- `spindle/ported.py`: CC-BY-4.0, from x\n", "a")
+        text = " ".join(check(self.tmp))
+        self.assertIn("art/a.png: CREDITS.md line names none of CC-BY-4.0", text)   # CC BY-SA is not CC BY
+        self.assertIn("art/b.svg: CREDITS.md line gives no source", text)
+        self.assertNotIn("art/c.woff2", text)
+        self.assertIn("spindle/ported.py: CREDITS.md line names none of MIT", text)  # CC BY is for art only
 
     def test_no_credits_file(self):
         os.remove(os.path.join(self.tmp, "CREDITS.md"))

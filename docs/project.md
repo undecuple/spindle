@@ -28,6 +28,12 @@ what was used. Every ported file is listed there.
 - A ported file keeps the original copyright and licence header, unchanged, above any note about what changed.
 - Spindle's own files carry no copyright header, so a header always marks outside code.
 
+**Art and fonts:**
+- CC BY 4.0 art may come in, each piece with its own CREDITS.md line giving its licence and source.
+- Spindle's own images are listed too, as GPL-3.0-or-later, from this repository.
+- Game art and game branding never come in, whatever their licence.
+- An art file needs no header: its CREDITS.md line is the record.
+
 **Licences:**
 - MIT and GPL-3.0-or-later sources are fine.
 - A GPL-3.0-only source is allowed, but the file then stays GPL-3.0-only. Say so on its CREDITS.md line, because
