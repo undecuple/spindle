@@ -9,6 +9,12 @@ rc-blender's README cites
 as format evidence for the HD layouts; that link is the only use of it here, and no Replanetizer code is copied. Field meanings
 were also checked against independent RC1 format notes and a review of them (the corrections are applied).
 
+**Tools of Destruction parts** that rc-blender lacked are ported from
+[Insomniac_Blender](https://github.com/Tzeentchnet/Insomniac_Blender) (Insomniac Asset IO, GPL-3.0-or-later, release
+0.7.9, commit `8e44152`), whose own notice credits InsomniaToolset, ReChimera and ReLunacy research. The ported files
+and what they come from are listed in [CREDITS.md](../CREDITS.md); the comparison is in
+[Tools of Destruction](#tools-of-destruction-insomniac_blender-comparison).
+
 ## Readers
 
 | Id | Input | Options |
@@ -149,6 +155,39 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \
   that group is skipped with that reason.
 - **Not ported:** `Packs.resolve` (choosing a mission pack for a cinematic cast), `dl_frame` and `pose_samples` (HD
   cinematic joint frames). They belong with the cinematic clips.
+
+## Tools of Destruction: Insomniac_Blender comparison
+
+Insomniac_Blender 0.7.9 targets the USA `BCUS98127` v02.00 disc. Its Tools of Destruction chain was compared with
+Spindle's `tods` profile feature by feature. Spindle ports only what it lacked, adapted to the neutral scene: no
+`bpy` in the readers, source units kept (yards, `units.scale` 0.9144; Insomniac_Blender converts to metres in the
+reader), raw values kept, no triangle dropped or re-wound. Nothing is taken from Insomniac_Blender's bundled
+catalogue (`games/catalog.py`, `ratchet_tod/data/*.json`, `tools/build_*_catalog.py`): names come only from the
+player's own `DEBUG.DAT` files, given as options.
+
+| Feature | Insomniac_Blender | Spindle before | Here |
+|---|---|---|---|
+| Archive topology | Opens any of `level_cached`, `level_uncached`, `level_textures` and overlays the siblings | `level_cached.psarc`, plus the companion `level_textures.psarc` for `texstream.dat` | Unchanged: the reader reads the file it is given and that companion |
+| Moby models, skeletons, weights | All bangles; 0x14/0x1C vertices; palettes | `rc.actor`: the default segment mask, raw weights | Unchanged |
+| Inline Moby animations | 0x3A headers, controls, 16- and 8-bit tracks; ToD rules (8-bit << 2, 16-byte strides, pair frames) | None | To port |
+| Ties | 0x3400 headers, 0x40 meshes, shader at +0x28 | Same | Unchanged |
+| UFrag terrain, Tie placements | 0x6200, 0x9240 | Same (positions / 256, row-vector matrices) | Gaps to port: lightmap indices and UVs, UV animations, UFrag ids |
+| Shrubs | 0xB100 descriptors, 0x9540 clusters | None | To port |
+| Foliage | 0xA200 descriptors (branches and sprite cards), 0x9340 placements | None | To port |
+| Gameplay Moby placements, class names | `gameplay.dat` 0x7340; class block 0x25200; `kVTGenEnums` in the game-wide `DEBUG.DAT` | None | To port |
+| Gameplay context | Paths, volumes, Clues, controllers, pods, areas, scents | None | Not yet (lower priority) |
+| `DEBUG.DAT` names | Prototype, instance and shader names from the level's `DEBUG.DAT` | None | To port, from the player's file given as an option |
+| Materials | Render modes; Tie use bits, reflection tint, parallax, detail tiling; normal and packed channels | Render modes as here; slots; the 128-byte record raw | Gaps to port: the decoded shader constants; texture format 1 (B8) |
+| Streamed high-res mips | 0x9800 + `texstream.dat`, dimensions doubled | Same | Unchanged |
+| Baked lightmaps | 0x5400 pool; Tie +0x5A and UV stream; UFrag +0x4E and vertex +0x0C | None | To port (indices, UVs, pool textures) |
+| Animated UVs | 0x5C00 | None | To port (raw, with the meshes) |
+| Level lights, fog, bloom | 0x7100, 0x8B00 | None | To port (raw, on the root: the schema has no lights) |
+| Environment cubemaps, sky | 0x5920 / 0x9650; 0x8150-0x8170 | None | Not yet |
+| Collision | `collision.dat` records and quantised prototypes; `kMaterialID` names | None | To port if time allows |
+
+Not taken: the catalogue and its builder, the ISO and PARAM.SFO extraction (`core/iso.py`; Spindle reads the player's
+own extracted files), the Blender node graphs, drivers and lamps (the core's job), and Insomniac_Blender's removal of
+degenerate and duplicate collision faces (Spindle keeps every source face).
 
 ## Properties written
 
