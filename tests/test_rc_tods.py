@@ -17,7 +17,7 @@ from rc_fixtures import pack  # noqa: E402
 from test_rc_later_level import shader_record, textures_dat  # noqa: E402
 from spindle.core import schema  # noqa: E402
 from spindle.formats import rc  # noqa: E402
-from spindle.formats.rc import tod_animations, tod_collision, tod_level  # noqa: E402
+from spindle.formats.rc import tod_animations, tod_level  # noqa: E402
 
 VERTEX = 0x80000000            # Moby stream pointers: high bit = vertices.dat section
 
@@ -563,11 +563,10 @@ def collision_dat(marker=1, tie_offset=0xC0, reserved=0, world_component=0):
     proto = bytearray(0xC0)
     struct.pack_into(">8H", proto, 0, 4, 0x60, marker, 3, 0xA0, 0, 0xB0, reserved)
     struct.pack_into(">3i", proto, 0x60, 1024, 0, -1024)
-    vertices = ((0, 0, 0), (1024, 0, 0), (1024, 2048, 0), (0, 2048, 512))
-    for axis in range(3):
-        line = [0] * 8
-        for v, xyz in enumerate(vertices):
-            line[tod_collision.SLOTS[v]] = xyz[axis]
+    # Vertices (0, 0, 0), (1024, 0, 0), (1024, 2048, 0), (0, 2048, 512), written by hand in the slot order
+    # v0, v4, v1, v5, v2, v6, v3, v7 (not built from the reader's table, so a wrong table fails the test).
+    lines = ((0, 0, 1024, 0, 1024, 0, 0, 0), (0, 0, 0, 0, 2048, 0, 2048, 0), (0, 0, 0, 0, 0, 0, 512, 0))
+    for axis, line in enumerate(lines):
         struct.pack_into(">8H", proto, 0x70 + 16 * axis, *line)
     words = ((1 << 27) | (0 << 18) | (1 << 9) | 2, (0 << 18) | (2 << 9) | 3, (0 << 18) | (0 << 9) | 1)
     struct.pack_into(">3I", proto, 0xA0, *words)
