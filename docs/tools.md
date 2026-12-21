@@ -13,6 +13,7 @@ placement lives in) comes from the readers.
 | `sidebar.py` | The *View3D › Sidebar › Spindle* panel, with `spindle.change_scene` and `spindle.select_controls` | yes |
 | `batch.py` | Runs many reads or scene builds, one fresh Blender process each, with a read-back of each saved `.blend` | no (it starts Blender) |
 | `combine.py` | Combines finished OBJ, GLB and glTF exports into one new `.blend`, a collection per source, textures packed | yes |
+| `compare.py` | Reports what changed between two conversion outputs of the same assets: added and removed assets, and per changed asset its meshes, materials, textures, skins and skeletons, animations and nodes | no |
 
 ## Winding
 
@@ -112,14 +113,61 @@ unverified.
 
 **A missing output** after a successful run is an error.
 
+## Change reports
+
+```sh
+python3 spindle/core/compare.py BEFORE AFTER [--json] [--exit-zero] [--ignore PATTERN ...]
+```
+
+Compares two output folders (or two files) of the same asset set, for example the exports before and after a
+reader or export change. Assets are matched by their path in the folder; parts inside an asset by name.
+
+**What it looks at, per kind of file:**
+- **glTF** (`.glb`, or `.gltf` with its buffers and images):
+  - meshes: primitives, vertex and index counts, a geometry hash over positions and index values, an attribute
+    hash over the other vertex data, morph targets, the materials used;
+  - materials: colour, metallic, roughness, emissive, alpha mode and cutoff, double-sided, each texture slot's
+    image, UV set and sampler, and extras such as `spindle_blend`;
+  - images: format, size and content hash;
+  - skins: joint count, joint names and bind matrices;
+  - animations: channels, keyframes, duration and a data hash;
+  - nodes: mesh, skin, transform and extras.
+- **Neutral scene files** (`.json`, schema `spindle/scene`): meshes, materials, textures, skeletons (bone count,
+  names, hierarchy, rest matrices), animations (target, fps, tracks, keyframes, duration) and objects.
+- **Textures** (`.dds`, `.png`, `.jpg`): format, size, mip count and a pixel hash.
+- **Anything else**, such as instance-colour sidecars and `.blend` files: size and content hash. A `.blend` saved
+  twice is rarely byte-identical, so `--ignore '*.blend'` is usually wanted.
+
+**What counts as a change.** Index values are compared, not how they are stored. When an asset's bytes differ but
+none of its parts do, it is still listed, with its whole-content hash. A glTF that differs only in its `asset`
+block (the exporter's version string) counts as unchanged. A file that can't be read is reported as
+`unreadable`, with the reason, rather than stopping the run. Hashes are the first 16 hex digits of SHA-256.
+
+**Output.** A text report, one line per added, removed or changed asset, then one line per changed part:
+
+```text
+changed  level.glb (gltf)
+  mesh 'crate': geometry 41c2... -> 9a07...; indices 36 -> 42; vertices 24 -> 28
+  material 'metal': roughness 0.5 -> 0.25
+summary: 0 added, 0 removed, 1 changed, 12 unchanged
+```
+
+`--json` prints the same report as JSON (`"schema": "spindle/asset-changes"`, `"version": 1`): `added`, `removed`,
+`changed` (each with its `parts` and their `before` and `after` values), `unchanged` and `differences`.
+
+**Exit codes:** 0 nothing differs, or `--exit-zero`; 1 something differs; 2 bad arguments or a missing folder.
+
 ## Tests
 
-`tests/test_tools.py` covers winding, placement and the batch runner in plain Python.
+`tests/test_tools.py` covers winding, placement and the batch runner in plain Python. `tests/test_compare.py`
+covers the change report on synthetic glTF, `.gltf`, scene, DDS, PNG and sidecar files it writes itself.
 
 `tests/blender_tools.py` builds the synthetic fixture and checks:
 - read-back problems are found: a bad material index, a NaN vertex, a stray vertex group;
 - the control groups;
 - the sidebar operators;
-- the placement editor, on a sheared record.
+- the placement editor, on a sheared record;
+- the change report on real exports: two exports of the same scene match, and a material edit is reported as
+  that material's roughness and nothing else.
 
 Both run from `tests/run.sh` and `nix flake check ./nix`.
