@@ -40,9 +40,17 @@ class Inventory(unittest.TestCase):
         names = suites.names()
         self.assertEqual(names[0], "core")
         self.assertIn("kz3-cli", names)
+        self.assertIn("godot-import", names)
         self.assertEqual(len(names), len(set(names)))
         for f in base("blender_*.py"):
             self.assertIn(f[len("blender_"):-len(".py")], names)
+
+    def test_godot_import_runs_everywhere(self):
+        # The Godot import check is a step of run.py, run.sh and the flake alike: its needs are in the sandbox.
+        step = next((s for s in suites.steps() if s.name == "godot-import"), None)
+        self.assertIsNotNone(step, "no godot-import step in tests/suites.json")
+        self.assertIn("godot", step.needs)
+        self.assertIn("godot-import", suites.flake_names())
 
 
 class EntryPoints(unittest.TestCase):
@@ -73,7 +81,10 @@ class EntryPoints(unittest.TestCase):
                     "} // suites // scripts;"):
             self.assertTrue(use in text, f"the flake no longer has: {use}")
         self.assertFalse('"blender_"' in text, "the flake names suites itself instead of reading tests/suites.json")
-        self.assertFalse("kz3_cli" in text, "the flake names a script itself instead of reading tests/suites.json")
+        self.assertFalse("kz3_cli" in text or "godot_import" in text,
+                         "the flake names a script itself instead of reading tests/suites.json")
+        self.assertTrue("godot = pkgs.godot_4;" in text and "pkgs.nodejs godot ]" in text,
+                        "the flake's scripts and dev shell have no pinned Godot")
 
     @unittest.skipUnless(os.environ.get("SPINDLE_FLAKE_CHECKS"), "runs inside the flake's core check, which sets "
                          "SPINDLE_FLAKE_CHECKS to the flake's own check names")
@@ -124,15 +135,23 @@ class Controls(unittest.TestCase):
         self.assertIn("godot_import.sh is not run", suites.problems(self.tmp)[0])
 
     def test_needs_skip_and_sandbox(self):
-        self.plant("godot_import.sh")
-        self.edit(lambda inv: inv["scripts"].append({"name": "godot-import", "file": "godot_import.sh",
-                                                     "needs": ["godot"]}))
+        self.plant("net_check.sh")
+        self.edit(lambda inv: inv["scripts"].append({"name": "net-check", "file": "net_check.sh",
+                                                     "needs": ["network"]}))
         self.assertEqual(suites.problems(self.tmp), [])
-        self.assertIn("godot-import", suites.names(self.tmp))
-        self.assertNotIn("godot-import", suites.flake_names(self.tmp))
+        self.assertIn("net-check", suites.names(self.tmp))
+        self.assertNotIn("net-check", suites.flake_names(self.tmp))
+        step = next(s for s in suites.steps(self.tmp) if s.name == "net-check")
+        self.assertIn("network", suites.missing(step, env={}, which=lambda _: None))
+        self.assertIsNone(suites.missing(step, env={"SPINDLE_TEST_NETWORK": "1"}, which=lambda _: None))
+
+    def test_godot_step_needs_godot(self):
         step = next(s for s in suites.steps(self.tmp) if s.name == "godot-import")
         self.assertIn("Godot", suites.missing(step, env={}, which=lambda _: None))
         self.assertIsNone(suites.missing(step, env={"SPINDLE_GODOT": "/x/godot"}, which=lambda _: None))
+        self.assertIn("godot-import", suites.flake_names(self.tmp))
+        self.edit(lambda inv: inv["sandbox"].remove("godot"))
+        self.assertNotIn("godot-import", suites.flake_names(self.tmp))
 
     def test_bad_entries_reported(self):
         self.edit(lambda inv: inv["scripts"].extend([
