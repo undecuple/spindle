@@ -162,7 +162,9 @@ every key, import at a rate that is a multiple of each clip's `spindle_fps`: 60 
 
 **fps_base.** Blender's glTF exporter turns frames into seconds with `fps * fps_base`, not Blender's own
 `fps / fps_base`. `export_gltf()` sets the reciprocal `fps_base` for the export and restores it afterwards, so glTF
-times follow Blender's clock. This changes nothing at `fps_base` 1.
+times follow Blender's clock. This changes nothing at `fps_base` 1. When the pinned Blender version changes, rerun the
+timing suite (`tests/blender_timing.py`, flake check `timing`): an upstream fix to the exporter's `fps_base`
+conversion would make this workaround correct twice.
 
 ## Extensions for real formats
 
@@ -192,8 +194,8 @@ Ports leave cameras out. Cinematic tools turn them on.
 
 **A failed export changes nothing.** The sidecar is written first, under a temporary name, before any object is
 touched, so a missing folder or a full disk stops the export with the scene as it was. Each object's colour array
-is swapped for its reference only around the exporter's call, and every swapped property and the active
-collection are put back on every way out. The sidecar takes its own name only after the export succeeded, so a
+is swapped for its reference only around the exporter's call, and every swapped property, the active collection
+and the scene's `fps_base` (see Clip timing) are put back on every way out. The sidecar takes its own name only after the export succeeded, so a
 failed export leaves an earlier sidecar alone, and a retry under another name writes and refers to its own.
 
 **Provenance:** keep source offsets and ids that write-back needs in `properties`. They survive the build, a `.blend` save and reload, and export, and the round-trip test checks all three.
