@@ -153,6 +153,7 @@ The full format is in the docstring of `schema.py`. The main points:
 - **Animations.** Each animation becomes its own action on an NLA track, and the exporter writes it as one glTF animation. Its keys keep their source times in seconds, whatever the clips' rates: see [Clip timing](#clip-timing).
 - **Materials.**
   - Each material is a Principled BSDF with an optional base-colour texture and normal texture.
+  - Each texture is one Blender image. An image already in the file is reused only for the same file (resolved path) in the same colour space, and a reused image keeps its name and settings. So one PNG used as an sRGB base colour and as a Non-Color normal map becomes two images, and a later import never changes the images earlier materials use.
   - `alpha_mode` `CLIP` becomes a Greater Than node, which the exporter writes as `alphaMode: MASK` with the cutoff.
   - `double_sided` turns back-face culling off.
 - **Properties.** An object's `properties` become custom properties, then glTF `extras`, which Godot keeps as node metadata.
