@@ -1,0 +1,11 @@
+{
+  "about": "Spindle's test inventory: tests/suites.py reads it for tests/run.py and tests/run.sh, and nix/flake.nix reads it for its checks. See docs/code-map.md#tests-tests.",
+  "unit": {"name": "core", "pattern": "test*.py", "needs": []},
+  "blender": {"prefix": "blender_", "suffix": ".py", "needs": ["blender"]},
+  "scripts": [
+    {"name": "kz3-cli", "file": "kz3_cli.sh", "needs": ["blender", "bash"]}
+  ],
+  "support": ["check_kz3_glb.py", "fixture.py", "glb.py", "gltf_validate.js", "kz3_fixture.py", "rc_fixtures.py",
+              "run.py", "run.sh", "suites.json", "suites.py"],
+  "sandbox": ["blender", "bash"]
+}

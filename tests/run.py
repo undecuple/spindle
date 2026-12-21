@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Run Spindle's tests without Nix: the same checks as `nix flake check ./nix` (standard library only).
 
-    python3 tests/run.py [--blender PATH] [--out DIR] [--strict-version] [--no-kz3-cli] [SUITE ...]
+    python3 tests/run.py [--blender PATH] [--out DIR] [--strict-version] [--no-kz3-cli] [--list] [SUITE ...]
 
+The steps come from the test inventory (tests/suites.py, which reads tests/suites.json), as the flake's checks do,
+in this order (--list prints their names):
 1. core: the pure-Python tests (python3 -m unittest discover -s tests), as the flake's `core` check.
 2. Each headless Blender suite tests/blender_<name>.py, as the flake's check <name>: blender -b --factory-startup
-   --python-exit-code 1 -P tests/blender_<name>.py -- OUT/<name>, with a private HOME. When the suite exported glTF
-   (outside any "refusals" folder), every file must pass the Khronos glTF validator.
-3. kz3-cli: tests/kz3_cli.sh, which tests/run.sh also runs (Linux and macOS; it needs bash).
+   --python-exit-code 1 -P tests/blender_<name>.py -- OUT/<name>, with a private HOME.
+3. Each script suites.json lists, as the flake's check of the same name: kz3-cli runs tests/kz3_cli.sh OUT/kz3-cli
+   (Linux and macOS; it needs bash).
+A step whose needs are missing here (bash, Godot, network, game files) is skipped with the reason. When a Blender
+suite or a script exported glTF (outside any "refusals" folder), every file must pass the Khronos glTF validator.
 
 Blender comes from --blender, then $SPINDLE_BLENDER, then PATH. Spindle supports Blender 4.2 and later and is tested
 on 5.2.2 LTS (the Nix pin): an older Blender is refused; another 4.2+ version runs with a warning, or is refused
@@ -18,8 +22,9 @@ shipped). $SPINDLE_GLTF_VALIDATOR (set by the Nix shell) names an unpacked copy;
 once into the user's cache folder ($XDG_CACHE_HOME/spindle, ~/Library/Caches/spindle or %LOCALAPPDATA%\\spindle)
 and its SHA-512 checked against the pin before it is unpacked. It runs with the system's Node.js.
 
-Naming suites (roundtrip, tools, rc, ..., core, kz3-cli) runs only those. Prints PASS or FAIL per step and one
-verdict line. Exit codes: 0 all passed, 1 a step failed (its log is named), 2 bad usage or a missing tool.
+tests/run.sh runs this inside the Nix shell. Naming suites (roundtrip, tools, rc, ..., core, kz3-cli) runs only
+those. Prints PASS, FAIL or SKIP per step and one verdict line. Exit codes: 0 all passed, 1 a step failed (its log
+is named), 2 bad usage or a missing tool.
 """
 import argparse
 import base64
@@ -37,6 +42,8 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import suites  # noqa: E402  the test inventory, shared with nix/flake.nix
 
 # The same pins and commands as nix/flake.nix; test_run.py fails when they differ.
 VALIDATOR_URL = "https://registry.npmjs.org/gltf-validator/-/gltf-validator-2.0.0-dev.3.10.tgz"
@@ -52,12 +59,13 @@ class Missing(Exception):
 
 
 def suite_files(tests=HERE):
-    """tests/blender_<name>.py, sorted: the flake's rule (prefix blender_, suffix .py)."""
-    return sorted(n for n in os.listdir(tests) if n.startswith("blender_") and n.endswith(".py"))
+    """tests/blender_<name>.py, sorted: the inventory's rule, which the flake reads too."""
+    return suites.blender_files(tests)
 
 
-def suite_name(file):
-    return file[len("blender_"):-len(".py")]
+def step_names(tests=HERE):
+    """Every step this runner knows, in run order: the inventory's."""
+    return suites.names(tests)
 
 
 def find_blender(given=None):
@@ -158,14 +166,20 @@ def main(argv=None):
     ap.add_argument("--out", help="keep every output and log here (default: a temporary folder, kept on failure)")
     ap.add_argument("--strict-version", action="store_true", help="refuse a Blender other than the tested version")
     ap.add_argument("--no-kz3-cli", action="store_true", help="skip tests/kz3_cli.sh")
+    ap.add_argument("--list", action="store_true", help="print the step names in run order and exit")
     args = ap.parse_args(argv)
-    names = ["core"] + [suite_name(f) for f in suite_files()] + ["kz3-cli"]
+    steps = {s.name: s for s in suites.steps()}
+    names = list(steps)
+    if args.list:
+        print("\n".join(names))
+        return 0
     unknown = [s for s in args.suites if s not in names]
     if unknown:
         print(f"run: no such suite: {', '.join(unknown)}; suites: {' '.join(names)}", file=sys.stderr)
         return 2
     chosen = args.suites or [n for n in names if not (n == "kz3-cli" and args.no_kz3_cli)]
-    needs_blender = any(n != "core" for n in chosen)
+    needs_blender = any("blender" in steps[n].needs for n in chosen)
+    needs_validator = any(steps[n].kind != "unit" for n in chosen)
     try:
         blender = None
         if needs_blender:
@@ -179,11 +193,11 @@ def main(argv=None):
                     raise Missing(f"Blender {text}, but --strict-version wants the tested {TESTED_BLENDER}")
                 print(f"run: warning: Blender {text}; Spindle is tested on {TESTED_BLENDER}")
             print(f"run: Blender {text} at {blender}")
-        node = shutil.which("node") if needs_blender else None
-        if needs_blender and not node:
+        node = shutil.which("node") if needs_validator else None
+        if needs_validator and not node:
             raise Missing("Node.js not found (node on PATH): the glTF validator runs on it; install Node.js 18 or "
                           "newer from your system's packages or nodejs.org")
-        validator = validator_dir() if needs_blender else None
+        validator = validator_dir() if needs_validator else None
     except (Missing, OSError, subprocess.SubprocessError, tarfile.TarError) as e:
         print(f"run: {e}", file=sys.stderr)
         return 2
@@ -192,23 +206,29 @@ def main(argv=None):
     env = dict(os.environ)
     if blender:
         env["PATH"] = os.path.dirname(blender) + os.pathsep + env.get("PATH", "")
-    failed = []
+    failed, skipped = [], []
     for name in chosen:
+        step = steps[name]
         log = os.path.join(out, f"{name}.log")
-        if name == "core":
+        why = suites.missing(step, env)
+        if why:
+            print(f"SKIP {name:10} ({why})", flush=True)
+            skipped.append(name)
+            continue
+        if step.kind == "unit":
             rc, secs = run_step(name, [sys.executable] + CORE_CMD, log, env)
-        elif name == "kz3-cli":
-            if not shutil.which("bash"):
-                print("SKIP kz3-cli   (needs bash)")
-                continue
-            rc, secs = run_step(name, ["bash", "tests/kz3_cli.sh", os.path.join(out, "kz3")], log, env)
         else:
             folder = os.path.join(out, name)
-            home = os.path.join(out, f"{name}.home")
             os.makedirs(folder, exist_ok=True)
-            os.makedirs(home, exist_ok=True)
-            senv = dict(env, HOME=home)
-            rc, secs = run_step(name, [blender] + BLENDER_ARGS + [f"tests/blender_{name}.py", "--", folder], log, senv)
+            senv = env
+            if step.kind == "blender":
+                home = os.path.join(out, f"{name}.home")
+                os.makedirs(home, exist_ok=True)
+                senv = dict(env, HOME=home)
+                cmd = [blender] + BLENDER_ARGS + [f"tests/{step.file}", "--", folder]
+            else:
+                cmd = (["bash"] if step.file.endswith(".sh") else [sys.executable]) + [f"tests/{step.file}", folder]
+            rc, secs = run_step(name, cmd, log, senv)
             if rc == 0 and has_gltf(folder):
                 vlog = os.path.join(out, f"{name}.gltf-validator.log")
                 vrc, vsecs = run_step(name, [node, "tests/gltf_validate.js", validator, folder], vlog, senv)
@@ -219,7 +239,9 @@ def main(argv=None):
               flush=True)
         if rc != 0:
             failed.append(name)
-    print(f"run: {'FAIL' if failed else 'PASS'} ({len(chosen) - len(failed)} of {len(chosen)} passed"
+    ran = len(chosen) - len(skipped)
+    print(f"run: {'FAIL' if failed else 'PASS'} ({ran - len(failed)} of {ran} passed"
+          + (f", {len(skipped)} skipped: {', '.join(skipped)}" if skipped else "")
           + (f"; failed: {', '.join(failed)}; outputs kept in {out}" if failed else "") + ")")
     if not failed and not args.out:
         shutil.rmtree(out, ignore_errors=True)
