@@ -3,9 +3,10 @@
   "unit": {"name": "core", "pattern": "test*.py", "needs": []},
   "blender": {"prefix": "blender_", "suffix": ".py", "needs": ["blender"]},
   "scripts": [
-    {"name": "kz3-cli", "file": "kz3_cli.sh", "needs": ["blender", "bash"]}
+    {"name": "kz3-cli", "file": "kz3_cli.sh", "needs": ["blender", "bash"]},
+    {"name": "godot-import", "file": "godot_import.py", "needs": ["blender", "godot"]}
   ],
-  "support": ["check_kz3_glb.py", "fixture.py", "glb.py", "gltf_validate.js", "kz3_fixture.py", "rc_fixtures.py",
+  "support": ["check_kz3_glb.py", "fixture.py", "glb.py", "godot_check.gd", "gltf_validate.js", "kz3_fixture.py", "rc_fixtures.py",
               "run.py", "run.sh", "suites.json", "suites.py"],
-  "sandbox": ["blender", "bash"]
+  "sandbox": ["blender", "bash", "godot"]
 }

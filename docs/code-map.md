@@ -133,11 +133,14 @@ flowchart LR
     F["Synthetic fixtures<br/>fixture.py, kz3_fixture.py,<br/>rc_fixtures.py"] --> U["Unit tests test_*.py<br/>plain Python"]
     F --> S["Blender suites<br/>blender_*.py"]
     F --> K["kz3_cli.sh<br/>the CLI end to end"]
+    F --> G["godot_import.py<br/>Godot 4.7 imports the exports"]
     S --> O["Exported .glb and .gltf"]
     K --> O
+    G --> O
     O --> V["Khronos glTF validator<br/>gltf_validate.js"]
     U --> N["nix flake check<br/>or tests/run.py"]
     V --> N
+    G --> N
 ```
 
 | File | What it covers |
@@ -156,13 +159,14 @@ flowchart LR
 | [`blender_materials.py`](../tests/blender_materials.py) | Texture images and alpha tests in materials: one file in two colour spaces, later imports leaving earlier materials alone, and `GEQUAL` and `GREATER` cutoffs checked byte by byte in the GLB and the preview |
 | [`blender_tools.py`](../tests/blender_tools.py), [`blender_combine.py`](../tests/blender_combine.py), [`blender_rc.py`](../tests/blender_rc.py) | The helpers (and the change report on real exports), the combiner, and the R&C readers through the core |
 | [`kz3_cli.sh`](../tests/kz3_cli.sh), [`check_kz3_glb.py`](../tests/check_kz3_glb.py) | The Killzone 3 reader through the headless CLI, and checks on what it exported |
+| [`godot_import.py`](../tests/godot_import.py), [`godot_check.gd`](../tests/godot_check.gd) | What Godot 4.7 makes of the exports: the core fixture, clips at 15, 30 and 60 fps, a Killzone 3 and an R&C level go through the CLI, then a headless Godot imports and instantiates them; checks shared Mesh resources, extras as metadata, the skin and its skeleton's bones, each clip's length and the colour sidecar beside the GLB |
 | [`gltf_validate.js`](../tests/gltf_validate.js), [`glb.py`](../tests/glb.py) | The validator over every exported file, and a small GLB reader for test assertions |
 | [`suites.json`](../tests/suites.json), [`suites.py`](../tests/suites.py), [`test_suites.py`](../tests/test_suites.py) | The test inventory every runner reads, and the test that every file in `tests/` is in it and every runner runs exactly it |
 | [`run.sh`](../tests/run.sh), [`run.py`](../tests/run.py) | Run everything in the inventory: `run.sh` in the Nix shell (it calls `run.py`), `run.py` without Nix (any Blender 4.2+, the system's Node.js) |
 
 The steps come from one inventory, [`tests/suites.json`](../tests/suites.json), which `run.py` (and so `run.sh`) and
 the flake read: `core` runs every `tests/test*.py`; each `tests/blender_<name>.py` is its own step and Nix check
-`<name>`; the scripts it lists (`kz3-cli`) are steps and checks of their own, with what they need (Blender, bash,
+`<name>`; the scripts it lists (`kz3-cli`, `godot-import`) are steps and checks of their own, with what they need (Blender, bash,
 Godot, network or game files; a runner skips a step whose needs are missing, with the reason). A new unit test or
 Blender suite is picked up by its name alone. Any other new file in `tests/` must be listed there, as a script or as
 support, or `test_suites.py` fails. `python3 tests/suites.py` prints the inventory.
@@ -171,7 +175,7 @@ support, or `test_suites.py` fails. `python3 tests/suites.py` prints the invento
 
 | Path | What it is |
 |---|---|
-| [`nix/`](../nix) | The pinned toolchain: Blender 5.2.2 LTS, Python, Node.js and the glTF validator; `nix flake check ./nix` runs every step of the test inventory (`core`, each Blender suite, `kz3-cli`) |
+| [`nix/`](../nix) | The pinned toolchain: Blender 5.2.2 LTS, Python, Node.js, the glTF validator and, for tests only, Godot 4.7; `nix flake check ./nix` runs every step of the test inventory (`core`, each Blender suite, `kz3-cli`, `godot-import`) |
 | [`tools/build_extension.py`](../tools/build_extension.py) | Builds the installable add-on zip with Blender's own extension builder; `--check` installs it into a throwaway Blender profile |
 | [`docs/`](.) | This map, [core.md](core.md), [tools.md](tools.md), [games.md](games.md), the format notes, [unity.md](unity.md) (loading the exports in Unity), [project.md](project.md) (scope and outside code), and the art sources in [`assets/`](assets) |
 | [`CREDITS.md`](../CREDITS.md), [`LICENSE`](../LICENSE) | Outside code and references; GPL-3.0-or-later |
