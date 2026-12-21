@@ -325,6 +325,18 @@ class PartsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unsupported PSARC"):
                 binary.Archive(path)
 
+    def test_archive_corrupt_block_is_value_error(self):
+        # A damaged compressed block is a malformed source: ValueError (the CLI's exit 2), not zlib.error or
+        # lzma.LZMAError, which escaped as a traceback and exit 1.
+        raw = bytes(range(256)) * 16
+        for codec in ("zlib", "lzma"):
+            with self.subTest(codec=codec), tempfile.TemporaryDirectory() as tmp:
+                path = fx.psarc(os.path.join(tmp, "a.psarc"), [("x/a.dat", raw)], codec)
+                self.assertEqual(binary.Archive(path).entry(1), raw)
+                self.assertEqual(fx.corrupt_blocks(path), 1)
+                with self.assertRaisesRegex(ValueError, f"^Corrupt PSARC {codec} block"):
+                    binary.Archive(path).entry(1)
+
     def test_archive_reads_across_blocks(self):
         with tempfile.TemporaryDirectory() as tmp:
             raw = bytes(range(256)) * 300   # 76800 bytes: two blocks

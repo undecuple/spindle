@@ -10,7 +10,8 @@ the operator must refuse with a message naming the option, and build nothing. Th
 a recording layout: every option's full label on its own line, file and folder options as plain text with the
 use-selection button (a path field's own browse button cannot open inside the import browser), and help and problem
 text wrapped to the panel's width; the use-selection button runs against a stand-in file browser. Then the headless
-CLI must answer the same mistakes, and a malformed input, with exit code 2 and no traceback.
+CLI must answer the same mistakes, a malformed input and an archive with damaged compressed blocks, with exit
+code 2 and no traceback.
 
 Registration alone does not prove the importer works: these imports go through the operator the user clicks.
 Fails (exit 1) on the first wrong result. Uses only synthetic files the tests write.
@@ -263,6 +264,8 @@ core, archive, rtti = (os.path.join(game, n) for n in ("level.core", "level.psar
 broken = os.path.join(source("broken"), "level_cached.psarc")
 with open(broken, "wb") as stream:
     stream.write(b"PSAR" + bytes(12))
+corrupt = test_rc_actors.cache(os.path.join(source("corrupt"), "level_cached.psarc"))
+fx.corrupt_blocks(corrupt)  # its compressed blocks damaged: zlib refuses them
 
 
 def tex(name):
@@ -412,6 +415,7 @@ CLI = [
     ("kz3.level", core, {}, ["rtti"]),
     ("kz3.level", archive, {"rtti": rtti}, ["entry"]),
     ("rc.level", broken, {"game": "tods", "texture_dir": tex("broken")}, ["rc.level"]),
+    ("rc.actor", corrupt, {"game": "a4o", "texture_dir": tex("corrupt")}, ["rc.actor", "Corrupt PSARC zlib block"]),
 ]
 cli_home = os.path.join(out, "cli-home")
 os.makedirs(cli_home, exist_ok=True)
