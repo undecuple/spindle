@@ -11,7 +11,8 @@ JOBS.json is a list of jobs:
 
 A job with a reader runs cli.py's read command; a job without one builds a neutral scene file (cli.py scene).
 When "blend" is given, the saved .blend is then checked by readback.py in a second fresh process. An existing
-output is an error unless --skip-existing, which leaves it untouched and unverified. A job whose output is
+output (the .glb, its instance-colour sidecar or the .blend) is an error unless --skip-existing, which leaves it
+untouched and unverified. A job whose output is
 missing after a successful run is an error. Each process gets its own memory, so one large job can't leak into
 the next. Plain Python; it only starts Blender.
 
@@ -71,9 +72,11 @@ def _build(job, steps, runner, output, blend):
 
 def _written(job, record):
     """[(role, path)] of the files a finished build wrote, from cli.py's record: the output, its sidecar, the
-    .blend and, for a reader job, the texture files the reader wrote (outside the input's folder)."""
+    .blend and, for a reader job, the texture files the reader used (outside the input's folder): "texture" for one
+    it created, "shared texture" for one it found already in place with the same bytes and only reused."""
     with open(record, encoding="utf-8") as stream:
         listed = json.load(stream)
+    created = {os.path.abspath(p) for p in listed.get("created", [])}
     output = os.path.abspath(job["output"])
     files = [("output", output)]
     sidecar = conversion_cache.sidecar_path(output)
@@ -88,7 +91,7 @@ def _written(job, record):
             path = os.path.abspath(path)
             inside = os.path.commonpath([os.path.realpath(path), os.path.realpath(source)]) == os.path.realpath(source)
             if os.path.isfile(path) and not inside and path not in {p for _, p in files}:
-                files.append(("texture", path))
+                files.append(("texture" if path in created else "shared texture", path))
     return files
 
 
@@ -128,7 +131,8 @@ def _run_cached(job, cache, blender, skip_existing, runner, output, blend):
         if os.path.exists(record):
             os.remove(record)
     for item in cache.store(key, parts, files):
-        cache.record(item["target"], item["sha256"], job)
+        if item["role"] in conversion_cache.WRITTEN_ROLES:  # a reused texture stays its owner's, or no one's
+            cache.record(item["target"], item["sha256"], job)
     cache.save_index()
     return True
 
@@ -145,7 +149,8 @@ def run(jobs, blender="blender", skip_existing=False, runner=subprocess.run, cac
         if cache is not None:
             done += _run_cached(job, cache, blender, skip_existing, runner, output, blend)
             continue
-        existing = [p for p in (output, blend) if p is not None and p.exists()]
+        sidecar = Path(conversion_cache.sidecar_path(str(output)))
+        existing = [p for p in (output, blend, sidecar) if p is not None and p.exists()]
         if existing:
             if not skip_existing:
                 raise FileExistsError(existing[0])

@@ -4,8 +4,13 @@ overwritten. Plain Python; readers use it, so it never imports Blender.
 A folder of decoded textures may be shared by several levels, may already hold the player's own files, and may
 hold an earlier conversion's files that someone has edited since. write_once never replaces any of them: an
 existing file with the same bytes is reused as it is, and one with other bytes stops the read with Conflict.
+
+created lists every file write_once created in this process, so cli.py --record can tell the batch runner's cache
+which texture files a build wrote (and may own) and which it only reused.
 """
 import os
+
+created = []
 
 
 class Conflict(ValueError):
@@ -32,6 +37,7 @@ def write_once(path, data):
         if os.path.isfile(path):
             os.remove(path)  # our own partial file
         raise
+    created.append(path)
     return True
 
 

@@ -20,6 +20,7 @@ sys.path.insert(0, HERE)
 import bpy  # noqa: E402
 
 import fixture  # noqa: E402
+import kz3_fixture  # noqa: E402
 from spindle.core import batch, cache  # noqa: E402
 
 checks = 0
@@ -43,7 +44,7 @@ jobs = [{"reader": None, "input": scene, "output": os.path.join(built, "syntheti
 blender = shutil.which("blender") or bpy.app.binary_path
 
 
-def run():
+def run(jobs=jobs):
     store = cache.Cache(os.path.join(out, "cache"), blender=blender, runner=subprocess.run)
     with contextlib.redirect_stdout(io.StringIO()) as printed:
         done = batch.run(jobs, blender=blender, cache=store)
@@ -75,5 +76,23 @@ with open(jobs[0]["output"], "rb") as stream:
 fixture.png(os.path.join(out, "source", "checker.png"), 16, 16)
 done, store = run()
 check((done, store.stats.misses) == (1, 1), f"a changed texture converts again: {store.stats.line()}")
+
+# A real reader's texture files: the first job writes them and owns them; a second job reading the same level into
+# the same folder only reuses them, and its entry says so.
+game = kz3_fixture.write(os.path.join(out, "kz3-game"))
+textures = os.path.join(out, "kz3-textures")
+options = {"rtti": os.path.join(game, "rtti.json"), "shared": os.path.join(game, "shared.core"), "textures": textures}
+kz3_jobs = [{"reader": "kz3.level", "input": os.path.join(game, "level.core"), "output": os.path.join(built, name),
+             "options": options} for name in ("kz3-first.glb", "kz3-second.glb")]
+done, store = run(kz3_jobs)
+check(done == 2, f"two KZ3 jobs converted: {store.stats.line()}")
+written = sorted(os.listdir(textures))
+check(len(written) == 3, f"three texture files {written}")
+owners = {store.index.get(os.path.join(textures, n), {}).get("job") for n in written}
+check(owners == {os.path.abspath(kz3_jobs[0]["output"])}, f"the textures are the first job's own: {owners}")
+roles = {}
+for item in store.lookup(store.key(kz3_jobs[1])[0]):
+    roles[item["role"]] = roles.get(item["role"], 0) + 1
+check(roles == {"output": 1, "shared texture": 3}, f"the second job's entry: reused, not written ({roles})")
 
 print(f"blender cache: PASS ({checks} checks)")
