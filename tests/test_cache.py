@@ -16,16 +16,20 @@ from spindle.core import batch, cache, files  # noqa: E402
 
 
 class FakeBlender:
-    """Stands in for Blender: cli.py read/scene writes OUT (and its sidecar with option sidecar=1), the .blend and,
-    with option textures=DIR, one texture per job into DIR the way readers do (files.write_once: created, reused
-    when the bytes match, exit 2 when they don't); then the --record list. readback.py does nothing."""
+    """Stands in for Blender: cli.py read/scene writes, with option textures=DIR, one texture per job into DIR the
+    way readers do (files.write_once: created, reused when the bytes match, exit 2 when they don't), then OUT (and
+    its sidecar with option sidecar=1) and the .blend; then the --record list. An input that says "broken" fails
+    after the texture, with a partial record, as cli.py does. readback.py does nothing, or fails with
+    fail_readback."""
 
-    def __init__(self):
-        self.builds = []
+    def __init__(self, fail_readback=False):
+        self.builds, self.fail_readback = [], fail_readback
 
     def __call__(self, cmd, check=True, **_):
         assert check
         if cmd[6].endswith("readback.py"):
+            if self.fail_readback:
+                raise subprocess.CalledProcessError(1, cmd)
             return
         args = cmd[cmd.index("--") + 1:]
         positional = 4 if args[0] == "read" else 3
@@ -42,12 +46,13 @@ class FakeBlender:
                 blend = value
         self.builds.append(Path(inp).name)
         seed = hashlib.sha256(json.dumps([args[0], digest_tree(inp), options], sort_keys=True).encode()).hexdigest()
-        Path(out).write_text("glb " + seed)
-        if options.get("sidecar") == "1":
-            Path(cache.sidecar_path(out)).write_text("colours " + seed)
-        if blend:
-            Path(blend).write_text("blend " + seed)
         textures, created = [], []
+
+        def fail(code):
+            if record:
+                Path(record).write_text(json.dumps({"complete": False, "created": created}))
+            raise subprocess.CalledProcessError(code, cmd)
+
         if options.get("textures"):
             os.makedirs(options["textures"], exist_ok=True)
             tex = os.path.join(options["textures"], Path(inp).stem + ".dds")
@@ -55,10 +60,18 @@ class FakeBlender:
                 if files.write_once(tex, ("texture " + seed).encode()):
                     created.append(tex)
             except files.Conflict:
-                raise subprocess.CalledProcessError(2, cmd) from None
+                fail(2)
             textures.append(tex)
+        if "broken" in json.dumps(digest_tree(inp)):
+            fail(1)
+        Path(out).write_text("glb " + seed)
+        if options.get("sidecar") == "1":
+            Path(cache.sidecar_path(out)).write_text("colours " + seed)
+        if blend:
+            Path(blend).write_text("blend " + seed)
         if record:
-            Path(record).write_text(json.dumps({"outputs": [out], "textures": textures, "created": created}))
+            Path(record).write_text(json.dumps({"complete": True, "outputs": [out], "textures": textures,
+                                                "created": created}))
 
 
 def digest_tree(path):
@@ -85,9 +98,9 @@ class CacheTests(unittest.TestCase):
         os.environ.update(self.env)
         self.tmp.cleanup()
 
-    def run_batch(self, jobs=None, tool="tool 1", rebuild=False, skip_existing=False):
+    def run_batch(self, jobs=None, tool="tool 1", rebuild=False, skip_existing=False, fake=None):
         """One batch run in a fresh Cache object (as a new process would have). Returns (fake, cache, done)."""
-        fake = FakeBlender()
+        fake = fake or FakeBlender()
         store = cache.Cache(self.store, tool=tool, rebuild=rebuild)
         with contextlib.redirect_stdout(io.StringIO()) as printed:
             done = batch.run(jobs or self.jobs, runner=fake, cache=store, skip_existing=skip_existing)
@@ -241,6 +254,52 @@ class CacheTests(unittest.TestCase):
             batch.run(self.jobs, runner=FakeBlender())
         self.assertEqual(planted.read_bytes(), b"colours the player keeps")
         self.assertFalse((self.out / "a.glb").exists())
+
+    def everything(self):
+        """{path: bytes} of every file in the output and texture folders (staging folders and set-aside files
+        included, so leftovers show)."""
+        out = {}
+        for folder in (self.out, self.root / "textures"):
+            for path in sorted(folder.rglob("*")) if folder.is_dir() else []:
+                if path.is_file():
+                    out[path] = path.read_bytes()
+        return out
+
+    def test_failed_rebuild_keeps_the_last_good_set(self):
+        """A conversion that fails (bad input) or whose read-back fails leaves every earlier output, the .glb, its
+        sidecar, the .blend and the texture, byte for byte, with nothing of the failed build left behind."""
+        self.run_batch()
+        before = self.everything()
+        self.assertEqual(len(before), 12)
+        (self.src / "b.lvl").write_text("level b, broken")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_batch()
+        self.assertEqual(self.everything(), before)
+        (self.src / "b.lvl").write_text("level b, edited")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_batch(fake=FakeBlender(fail_readback=True))
+        self.assertEqual(self.everything(), before)
+        # Must fail: the same change with a passing read-back does replace b's set, and only b's.
+        fake, store, done = self.run_batch()
+        self.assertEqual((fake.builds, done), (["b.lvl"], 1))
+        after = self.everything()
+        self.assertEqual(set(after), set(before))
+        changed = sorted(p.name for p in after if after[p] != before[p])
+        self.assertEqual(changed, ["b.blend", "b.dds", "b.glb", "b.instance-colors.bin"])
+        # The input put back: the first entry still exists, and the cache's own files are replaced from it.
+        (self.src / "b.lvl").write_text("level b")
+        fake, store, _ = self.run_batch()
+        self.assertEqual((fake.builds, store.stats.restored), ([], 1))
+        self.assertEqual(self.everything(), before)
+
+    def test_failed_build_without_the_cache_publishes_nothing(self):
+        with self.assertRaises(subprocess.CalledProcessError), contextlib.redirect_stdout(io.StringIO()):
+            batch.run(self.jobs[:1], runner=FakeBlender(fail_readback=True))
+        self.assertEqual(self.everything(), {})  # no .glb, no staging folder, and the new texture removed
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(batch.run(self.jobs[:1], runner=FakeBlender()), 1)
+        self.assertEqual(sorted(p.name for p in self.everything()),
+                         ["a.blend", "a.dds", "a.glb", "a.instance-colors.bin"])
 
     def test_reconversion_replaces_its_own_textures(self):
         self.run_batch()
