@@ -3,8 +3,9 @@
 Adapted from rc-blender (commit 7854bda) by the same author. Readers return the neutral scene; nothing here imports bpy.
 """
 import struct
+from pathlib import Path
 
-from ...core.registry import Option, Reader
+from ...core.registry import Inputs, Option, Reader
 
 HD = ("rc1", "rc2", "rc3", "dlhd")
 LATER = ("tods", "qfb", "acit", "a4o", "ffa", "nexus")
@@ -75,9 +76,36 @@ def read_collision(path, options):
     return collision(path, options)
 
 
+# Later games: level_cached.psarc reads its sibling level_textures.psarc (tods, qfb) or level_uncached.psarc (the
+# others) when it is there (ighw.Level). Both names, either case, are declared, so adding one counts.
+LATER_COMPANIONS = ("level_textures.psarc", "level_uncached.psarc")
+
+
+def level_inputs(path, options):
+    """What an R&C read depends on (registry.Inputs): the source by its folder and file name (output names use the
+    level folder's name), and every file it may open: an HD levelN folder's whole file set (engine.ps3, vram.ps3,
+    Moby packs, terrain chunks), or a later level cache with its companion archives, present or not."""
+    from .binary import hd_files, hd_folder
+    path = Path(path)
+    source = f"{path.parent.name}/{path.name}"
+    folder = hd_folder(path)
+    if folder is not None:
+        return Inputs(source, tuple(str(f) for f in hd_files(folder)))
+    files = [path]
+    for name in LATER_COMPANIONS:
+        files += [path.with_name(name), path.with_name(name.upper())]
+    return Inputs(source, tuple(str(f) for f in files))
+
+
+def collision_inputs(path, options):
+    path = Path(path)
+    return Inputs(f"{path.parent.name}/{path.name}", (str(path),))
+
+
 def register_readers(registry):
     registry.add(Reader(
         id="rc.level", title="rc", label="R&C level", extensions=(".psarc", ".ps3"), read=read_level,
+        inputs=level_inputs,
         description="Terrain, Ties, Shrubs, materials and textures of one level, any of the ten profiles "
                     "(tods also Foliage, lightmaps and gameplay Moby placements)",
         options={"game": _profile(PROFILES),
@@ -87,6 +115,7 @@ def register_readers(registry):
                  "texture_dir": TEXTURE_DIR}))
     registry.add(Reader(
         id="rc.actor", title="rc", label="R&C actor models (later games)", extensions=(".psarc",), read=read_actor,
+        inputs=level_inputs,
         description="Skinned Moby models and skeletons from a later-game level cache (cinematic actors by default)",
         options={"game": _profile(LATER),
                  "actors": Option("cinematic (default: the actors the level's cinematics use) or all",
@@ -98,6 +127,7 @@ def register_readers(registry):
                  "texture_dir": TEXTURE_DIR}))
     registry.add(Reader(
         id="rc.hd_actor", title="rc", label="R&C HD Moby models", extensions=(".psarc", ".ps3"), read=read_hd_actor,
+        inputs=level_inputs,
         description="Moby models and skeletons resident in an HD level's engine or in one of its Moby packs",
         options={"game": _profile(HD),
                  "level": Option("level number (default: the lowest in the source)"),
@@ -106,6 +136,7 @@ def register_readers(registry):
     registry.add(Reader(
         id="rc.collision", title="rc", label="R&C level collision (Tools of Destruction)",
         extensions=(".psarc", ".dat"), read=read_collision,
+        inputs=collision_inputs,
         description="Collision meshes and their placements from a Tools of Destruction level's collision.dat",
         options={"game": _profile(("tods",)),
                  "game_debug_dat": Option("BUILT/GAME/DEBUG.DAT from your own copy, for kMaterialID names "

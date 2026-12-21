@@ -23,6 +23,13 @@ dialog shows it). run_reader() is the one way the CLI and the import dialog call
 against the declaration first (check_options: unknown names, missing required options, values outside the choices),
 then turns a refusal from the reader (a ValueError: malformed input, a value it cannot use) into ReaderError, so both
 report one clear message and the CLI exits with 2.
+
+A reader also declares what its result depends on, for the batch runner's conversion cache: inputs(path, options)
+returns Inputs(source, files). source is the logical identity of what is read, in the terms the reader uses for its
+output (for example a level core's file name, which names the scene's root): a renamed source is a different
+conversion even with the same bytes. files lists every file the read may open, including optional companions that
+are missing (their absence is part of the result). A reader that declares nothing gets declared_inputs()' default:
+the input's name, the input itself and its same-stem companions.
 """
 import importlib
 import os
@@ -75,6 +82,14 @@ class Option:
 
 
 @dataclass(frozen=True)
+class Inputs:
+    """What one read depends on (see the module notes): source, the logical identity of what is read; files, every
+    file the read may open, present or not."""
+    source: str
+    files: tuple = ()
+
+
+@dataclass(frozen=True)
 class Reader:
     id: str
     title: str
@@ -83,6 +98,7 @@ class Reader:
     extensions: tuple = ()
     description: str = ""
     options: dict = field(default_factory=dict)  # option name -> Option (a plain string is an optional text Option)
+    inputs: Callable = None  # inputs(path, options) -> Inputs: the source identity and every file the read may open
 
     def __post_init__(self):
         if isinstance(self.options, dict):
@@ -109,6 +125,34 @@ def _check_declaration(reader):
             raise RegistryError(f"{where}: choices must be a tuple of non-empty lower-case strings")
         if option.default and option.choices and option.default.lower() not in option.choices:
             raise RegistryError(f"{where}: default {option.default!r} is not one of its choices")
+
+
+def same_stem(path):
+    """A file and its companions in the same folder with the same stem (LEVEL.corestream beside LEVEL.core)."""
+    path = os.path.abspath(path)
+    folder, name = os.path.split(path)
+    stem = name.split(".", 1)[0]
+    try:
+        others = sorted(os.listdir(folder))
+    except OSError:
+        others = []
+    return [path] + [os.path.join(folder, o) for o in others if o != name and o.startswith(stem + ".")]
+
+
+def declared_inputs(reader, path, options):
+    """The reader's Inputs for this read, or the default: source the input's file name, files the input and its
+    same-stem companions (a folder input: the folder, which stands for everything under it)."""
+    path = os.path.abspath(path)
+    default = Inputs(os.path.basename(path), (path,) if os.path.isdir(path) else tuple(same_stem(path)))
+    if reader is None or reader.inputs is None:
+        return default
+    declared = reader.inputs(path, dict(options))
+    if not isinstance(declared, Inputs) or not isinstance(declared.source, str):
+        raise RegistryError(f"reader {reader.id!r}: inputs() must return Inputs(source, files)")
+    files = [os.path.abspath(f) for f in declared.files]
+    if path not in files:
+        files.insert(0, path)
+    return Inputs(declared.source, tuple(dict.fromkeys(files)))
 
 
 def option_problems(reader, path, options, environ=None):
@@ -169,6 +213,8 @@ class Registry:
             raise RegistryError(f"reader {reader.id!r} is already registered")
         if not callable(reader.read):
             raise RegistryError(f"reader {reader.id!r} has no callable read")
+        if reader.inputs is not None and not callable(reader.inputs):
+            raise RegistryError(f"reader {reader.id!r}: inputs must be callable")
         _check_declaration(reader)
         self._readers[reader.id] = reader
 

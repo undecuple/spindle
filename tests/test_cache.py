@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from spindle.core import batch, cache, files  # noqa: E402
+from spindle.core import batch, cache, files, registry  # noqa: E402
 
 
 class FakeBlender:
@@ -45,7 +45,12 @@ class FakeBlender:
             elif flag == "--blend":
                 blend = value
         self.builds.append(Path(inp).name)
-        seed = hashlib.sha256(json.dumps([args[0], digest_tree(inp), options], sort_keys=True).encode()).hexdigest()
+        # What the stand-in reads: the input, its name and, like a reader with a differently named companion, an
+        # extra.dat beside it when there is one.
+        extra = Path(inp).parent / "extra.dat"
+        extra = extra.read_text() if extra.is_file() else None
+        seed = hashlib.sha256(json.dumps([args[0], digest_tree(inp), Path(inp).name, extra, options],
+                                         sort_keys=True).encode()).hexdigest()
         textures, created = [], []
 
         def fail(code):
@@ -374,6 +379,123 @@ class CacheTests(unittest.TestCase):
         steps = batch.commands(self.jobs[0], record="/r.json")
         self.assertEqual(steps[0][-4:], ["--record", "/r.json", "--blend", str(Path(self.jobs[0]["blend"]).resolve())])
         self.assertNotIn("--record", batch.commands(self.jobs[0])[0])
+
+
+def demo_inputs(path, options):
+    """The stand-in reader's declaration: it is known by its file name and also reads extra.dat beside it."""
+    return registry.Inputs(os.path.basename(path), (path, os.path.join(os.path.dirname(path), "extra.dat")))
+
+
+class DeclaredInputsTests(unittest.TestCase):
+    """Readers declare their source identity and every file they read, missing optional companions included; the
+    cache key covers them, so a cached result matches a fresh conversion after a companion is added, edited or
+    deleted, or the source is renamed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.env = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("SPINDLE_")}
+        self.addCleanup(os.environ.update, self.env)
+        self.store = cache.Cache(self.root / "cache", tool="tool 1")
+
+    def key(self, reader, path, **options):
+        """The job's key, from a new Cache as a new run would make it (a Cache hashes each file once)."""
+        job = {"reader": reader, "input": str(path), "output": str(self.root / "out" / "level.glb"),
+               "options": options}
+        return cache.Cache(self.root / "cache", tool="tool 1", readers=self.store._registry()).key(job)[0]
+
+    def test_key_version(self):
+        self.assertEqual(cache.KEY_VERSION, 2)
+        level = self.root / "level.core"
+        level.write_bytes(b"core")
+        parts = self.store.key({"reader": "kz3.level", "input": str(level), "output": str(self.root / "a.glb")})[1]
+        self.assertEqual((parts["key"], parts["source"]), (2, "level.core"))
+
+    def test_rc_later_level_companion(self):
+        folder = self.root / "level01"
+        folder.mkdir()
+        cached = folder / "level_cached.psarc"
+        cached.write_bytes(b"cache")
+        alone = self.key("rc.level", cached, game="tods")
+        companion = folder / "level_textures.psarc"
+        companion.write_bytes(b"high-resolution textures")
+        added = self.key("rc.level", cached, game="tods")
+        self.assertNotEqual(added, alone)
+        companion.write_bytes(b"other high-resolution textures")
+        self.assertNotEqual(self.key("rc.level", cached, game="tods"), added)
+        companion.unlink()
+        self.assertEqual(self.key("rc.level", cached, game="tods"), alone)
+        (folder / "level_uncached.psarc").write_bytes(b"high mips")
+        self.assertNotEqual(self.key("rc.actor", cached, game="a4o"), alone)
+
+    def test_rc_hd_file_set(self):
+        folder = self.root / "level0"
+        folder.mkdir()
+        engine = folder / "engine.ps3"
+        engine.write_bytes(b"engine")
+        (folder / "vram.ps3").write_bytes(b"vram")
+        first = self.key("rc.level", engine, game="rc1")
+        (folder / "vram.ps3").write_bytes(b"vram, the image changed")
+        changed = self.key("rc.level", engine, game="rc1")
+        self.assertNotEqual(changed, first)
+        (folder / "scene0").mkdir()
+        (folder / "scene0" / "chunk1.ps3").write_bytes(b"terrain")
+        self.assertNotEqual(self.key("rc.level", engine, game="rc1"), changed)
+        self.assertNotEqual(self.key("rc.hd_actor", engine, game="rc1"), self.key("rc.level", engine, game="rc1"))
+
+    def test_kz3_source_name_and_corestream(self):
+        for stem in ("level", "other"):
+            (self.root / f"{stem}.core").write_bytes(b"same core")
+            (self.root / f"{stem}.corestream").write_bytes(b"same stream")
+        self.assertNotEqual(self.key("kz3.level", self.root / "level.core"),
+                            self.key("kz3.level", self.root / "other.core"))
+        (self.root / "other.corestream").unlink()
+        without = self.key("kz3.level", self.root / "other.core")
+        (self.root / "other.CoreStream").write_bytes(b"same stream")
+        self.assertNotEqual(self.key("kz3.level", self.root / "other.core"), without)
+        shared = self.root / "shared.core"
+        shared.write_bytes(b"shared")
+        with_shared = self.key("kz3.level", self.root / "other.core", shared=str(shared))
+        (self.root / "shared.corestream").write_bytes(b"shared stream")
+        self.assertNotEqual(self.key("kz3.level", self.root / "other.core", shared=str(shared)), with_shared)
+        archive = self.root / "data.psarc"
+        archive.write_bytes(b"archive")
+        self.assertNotEqual(self.key("kz3.level", archive, entry="lumps/level.core"),
+                            self.key("kz3.level", archive, entry="lumps/other.core"))
+
+    def test_cached_result_matches_a_fresh_conversion(self):
+        readers = registry.Registry()
+        readers.add(registry.Reader(id="demo.level", title="demo", label="Demo", read=lambda p, o: {},
+                                    inputs=demo_inputs))
+        src = self.root / "game"
+        src.mkdir()
+        level = src / "a.lvl"
+        level.write_text("level a")
+        runs = iter(range(100))
+
+        def compare(path):
+            """Convert path through the cache, then fresh without it; the two .glb files must match."""
+            job = {"reader": "demo.level", "input": str(path), "output": str(self.root / "out" / "level.glb")}
+            store = cache.Cache(self.root / "cache", tool="tool 1", readers=readers)
+            fresh = dict(job, output=str(self.root / f"fresh{next(runs)}" / "level.glb"))
+            with contextlib.redirect_stdout(io.StringIO()):
+                batch.run([job], runner=FakeBlender(), cache=store)
+                batch.run([fresh], runner=FakeBlender())
+            self.assertEqual(Path(job["output"]).read_text(), Path(fresh["output"]).read_text())
+            return store
+
+        compare(level)
+        extra = src / "extra.dat"
+        extra.write_text("a companion")              # added
+        self.assertEqual(compare(level).stats.misses, 1)
+        extra.write_text("an edited companion")      # edited
+        self.assertEqual(compare(level).stats.misses, 1)
+        extra.unlink()                               # deleted: the first entry again
+        self.assertEqual(compare(level).stats.restored, 1)
+        renamed = src / "b.lvl"                      # renamed: same bytes, another name
+        renamed.write_text("level a")
+        self.assertEqual(compare(renamed).stats.misses, 1)
 
 
 if __name__ == "__main__":

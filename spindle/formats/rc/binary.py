@@ -117,8 +117,23 @@ def source(path):
         raise ValueError("Choose PS3arc.psarc or an extracted levelN folder")
     level = int(match[1])
     index = {}
-    for pattern in ("*.ps3", "*.vram", "scene*/chunk*.ps3"):
-        for item in folder.glob(pattern):
-            key = item.relative_to(folder).with_suffix("").as_posix().lower()
-            index[level, key + (".vram" if item.suffix == ".vram" else "")] = item
+    for item in hd_files(folder):
+        key = item.relative_to(folder).with_suffix("").as_posix().lower()
+        index[level, key + (".vram" if item.suffix == ".vram" else "")] = item
     return index, Path.read_bytes
+
+
+HD_PATTERNS = ("*.ps3", "*.vram", "scene*/chunk*.ps3")
+
+
+def hd_files(folder):
+    """The files of an extracted HD levelN folder that source() reads: engine, vram, Moby packs and terrain chunks."""
+    return sorted(item for pattern in HD_PATTERNS for item in Path(folder).glob(pattern))
+
+
+def hd_folder(path):
+    """The levelN folder when path is one (or its engine.ps3), as source() reads it; None for an archive."""
+    path = Path(path)
+    if path.is_dir():
+        return path
+    return path.parent if path.name.lower() == "engine.ps3" else None
