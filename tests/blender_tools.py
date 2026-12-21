@@ -1,5 +1,5 @@
-"""Headless Blender test of the tools: read-back checks, control groups, sidebar operators, placement editor,
-and the asset change report on real exports.
+"""Headless Blender test of the tools: read-back checks, control groups, sidebar operators, placement editor (on a
+sheared record and on the R&C HD reader's own output) and the asset change report on real exports.
 
     blender -b --factory-startup --python-exit-code 1 -P tests/blender_tools.py -- OUT_FOLDER
 
@@ -19,7 +19,9 @@ import bpy  # noqa: E402
 from mathutils import Matrix  # noqa: E402
 
 import fixture  # noqa: E402
+import test_rc_hd_level  # noqa: E402
 from spindle.core import build, compare, export, placement, readback, rig, sidebar  # noqa: E402
+from spindle.formats import rc  # noqa: E402
 
 checks = 0
 
@@ -137,5 +139,85 @@ check([(p["type"], p["name"], sorted(p.get("fields", {}))) for p in parts] == [(
       f"edited export: expected only the red material's roughness, found {parts}")
 rough = parts[0]["fields"]["roughness"]
 check(abs(rough["before"] - 0.4) < 1e-6 and abs(rough["after"] - 0.9) < 1e-6, f"roughness values {rough}")
+
+# Placement editor on a reader's own output: the synthetic HD level through the real reader and build, whose objects
+# carry source_matrix as the reader's text. Untouched objects write nothing; an edit writes only the basis and reads
+# back through the reader as edited; a bad matrix is refused with the record left byte for byte.
+engine = test_rc_hd_level.engine_blob()
+hd_src = os.path.join(out, "placement-hd")
+
+
+def hd_objects(name, blob):
+    level = test_rc_hd_level.write_level(os.path.join(hd_src, name), blob, test_rc_hd_level.vram_blob())
+    built = build.build(rc.read_level(level, {"game": "rc1", "texture_dir": os.path.join(hd_src, name + "-tex")}),
+                        hd_src)
+    bpy.context.view_layer.update()
+    return {o.name.split(".")[0]: o for o in built.all_objects if "source_matrix" in o}
+
+
+def basis_bytes(blob, at):
+    return [bytes(blob[at + 16 * j:at + 16 * j + 12]) for j in range(3)]
+
+
+placed = hd_objects("read", engine)
+tie = placed["Tie_0018_00000"]
+check(isinstance(tie["source_matrix"], str), f"reader stores source_matrix as text ({type(tie['source_matrix'])})")
+record = bytearray(engine)
+with placement.basis_editor(y_up=False) as edit:
+    for name, obj in sorted(placed.items()):
+        check(edit(record, obj["source_offset"], obj) is False, f"untouched {name} writes nothing")
+    check(bytes(record) == engine, "untouched reader records unchanged")
+    at = tie["source_offset"]
+    stored = Matrix([struct.unpack_from(">3f", engine, at + 16 * j) for j in range(3)]).transposed()
+    tie.matrix_world = Matrix.Rotation(0.3, 4, "Z") @ tie.matrix_world
+    bpy.context.view_layer.update()
+    check(edit(record, at, tie) is True, "edited reader placement writes")
+edited_world = tie.matrix_world.to_3x3()
+written = Matrix([struct.unpack_from(">3f", record, at + 16 * j) for j in range(3)]).transposed()
+expected = Matrix.Rotation(0.3, 3, "Z") @ stored
+check(all(abs(a - b) < 1e-5 for u, v in zip(written, expected) for a, b in zip(u, v)), "reader record rotated")
+others = bytearray(record)
+for j in range(3):
+    others[at + 16 * j:at + 16 * j + 12] = engine[at + 16 * j:at + 16 * j + 12]
+check(bytes(others) == engine, "only the edited basis changed (fourth lanes, position and the rest kept)")
+# The edited record reads back through the reader as the edited object, and is itself an untouched placement.
+reread = hd_objects("edited", bytes(record))
+again = reread["Tie_0018_00000"]
+check(all(abs(a - b) < 1e-5 for u, v in zip(again.matrix_world.to_3x3(), edited_world) for a, b in zip(u, v)),
+      "edited record reads back as edited")
+second = bytearray(record)
+with placement.basis_editor(y_up=False) as edit:
+    for name, obj in sorted(reread.items()):
+        check(edit(second, obj["source_offset"], obj) is False, f"re-read {name} writes nothing")
+check(second == record, "edited records unchanged by a second pass")
+
+# A bad source matrix is refused before anything is written, as text or as numbers.
+good = tie["source_matrix"].split()
+bad_matrices = {
+    "15 values as text": " ".join(good[:15]), "17 values as text": " ".join(good + ["0"]),
+    "a word": " ".join(["x"] + good[1:]), "NaN in the basis": " ".join(good[:5] + ["nan"] + good[6:]),
+    "inf in the position": " ".join(good[:13] + ["inf"] + good[14:]),
+    "15 numbers": [float(v) for v in good[:15]], "NaN number": [math.nan] + [float(v) for v in good[1:]],
+}
+record = bytearray(engine)
+with placement.basis_editor(y_up=False) as edit:
+    for name, bad in bad_matrices.items():
+        tie["source_matrix"] = bad
+        try:
+            edit(record, at, tie)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"bad source matrix accepted: {name}")
+        check(bytes(record) == engine, f"record unchanged after a bad source matrix: {name}")
+    del tie["source_matrix"]
+    try:
+        edit(record, at, tie)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("missing source matrix accepted")
+check(bytes(record) == engine, "record unchanged after a missing source matrix")
+check("Spindle placement reference" not in bpy.data.objects, "reference object removed after refusals")
 
 print(f"blender tools: PASS ({checks} checks)")
