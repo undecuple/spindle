@@ -6,8 +6,11 @@ Builds the extension zip with Blender's own builder, installs it into a throwawa
 and, in a second Blender running from that profile, imports synthetic R&C and Killzone 3 files through the installed
 File > Import > Game file operator (spindle.import_game): every R&C reader with its game profile, and both Killzone 3
 input forms (loose core with the RTTI schema, archive with its entry). Without a required option, or with a bad one,
-the operator must refuse with a message naming the option, and build nothing. Then the headless CLI must answer the
-same mistakes, and a malformed input, with exit code 2 and no traceback.
+the operator must refuse with a message naming the option, and build nothing. The dialog's side panel is drawn into
+a recording layout: every option's full label on its own line, file and folder options as plain text with the
+use-selection button (a path field's own browse button cannot open inside the import browser), and help and problem
+text wrapped to the panel's width; the use-selection button runs against a stand-in file browser. Then the headless
+CLI must answer the same mistakes, and a malformed input, with exit code 2 and no traceback.
 
 Registration alone does not prove the importer works: these imports go through the operator the user clicks.
 Fails (exit 1) on the first wrong result. Uses only synthetic files the tests write.
@@ -72,24 +75,41 @@ def child(plan_path):
         textures = rows["kz3.level", "textures"]
         textures.folder = "/somewhere/textures"
         dialog["folder_writes_value"] = textures.value
-        # The panel itself: draw() into a layout that records what it shows (there is no window in the background).
+        # The panel itself: draw() into a layout that records what it shows (there is no window in the background),
+        # in a side panel of a given width.
         game.value = ""
-        dialog["panel_rc"] = draw(ui, props, "rc.level", plan["cases"][0]["input"])
-        dialog["panel_kz3"] = draw(ui, props, "kz3.level", plan["kz3_archive"])
+        dialog["panel_rc"] = draw(ui, props, "rc.level", plan["cases"][0]["input"], 300)
+        dialog["panel_kz3"] = draw(ui, props, "kz3.level", plan["kz3_archive"], 300)
+        dialog["panel_widths"] = {f"{width}@{scale}": draw(ui, props, "rc.level", plan["cases"][0]["input"], width,
+                                                           scale)
+                                  for width, scale in ((200, 1.0), (300, 1.0), (600, 1.0), (600, 2.0))}
     except Exception as error:  # noqa: BLE001 - reported to the parent as a failed check
         dialog["error"] = f"{type(error).__name__}: {error}"
     results["dialog"] = dialog
+    # The button next to a path field: it copies the file browser's selection into its row.
+    try:
+        results["from_browser"] = from_browser(ui, props, plan["browse"])
+    except Exception as error:  # noqa: BLE001 - reported to the parent as a failed check
+        results["from_browser"] = {"error": f"{type(error).__name__}: {error}"}
     with open(plan["results"], "w", encoding="utf-8") as stream:
         json.dump(results, stream, indent=1)
 
 
 class Recorder:
-    """A stand-in for a Blender UILayout that records the fields and labels draw() puts in it."""
+    """A stand-in for a Blender UILayout that records the fields, buttons and labels draw() puts in it, in order:
+    ["prop", option, property, text, subtype], ["operator", id, text, {its properties}], ["label", text, icon]."""
     def __init__(self, shown):
         self.shown, self.alert = shown, False
 
     def prop(self, data, name, text=None):
-        self.shown.append(["prop", getattr(data, "name", ""), name, text])
+        subtype = data.bl_rna.properties[name].subtype if hasattr(data, "bl_rna") else ""
+        self.shown.append(["prop", getattr(data, "name", ""), name, text, subtype])
+
+    def operator(self, idname, text=None, icon="NONE"):
+        import types
+        button = types.SimpleNamespace()
+        self.shown.append(["operator", idname, text, button])
+        return button
 
     def label(self, text="", icon="NONE"):
         self.shown.append(["label", text, icon])
@@ -97,17 +117,62 @@ class Recorder:
     def column(self, align=False):
         return self
 
+    def row(self, align=False):
+        return self
+
     def box(self):
         return self
 
 
-def draw(ui, props, reader, filepath):
+def draw(ui, props, reader, filepath, width, scale=1.0):
+    """What the import panel shows for this reader and input, drawn into a side panel width pixels wide."""
     import types
     shown = []
     panel = types.SimpleNamespace(layout=Recorder(shown), reader=reader, filepath=filepath, rows=props.rows,
                                   options=props.options, from_dialog=True, show_help=True)
-    ui.SPINDLE_OT_import_game.draw(panel, None)
-    return shown
+    context = types.SimpleNamespace(region=types.SimpleNamespace(width=width),
+                                    preferences=types.SimpleNamespace(system=types.SimpleNamespace(ui_scale=scale)))
+    ui.SPINDLE_OT_import_game.draw(panel, context)
+    return [item[:3] + [vars(item[3])] if item[0] == "operator" else item for item in shown]
+
+
+def from_browser(ui, props, browse):
+    """Run the use-selection button's operator against a file browser that stands in for the import one: its
+    space_data has the running import operator (props) and the browser's directory and selected file."""
+    import types
+    cls = ui.SPINDLE_OT_import_option_from_browser
+    rows = {(i.reader, i.name): i for i in props.rows}
+    results = {"paths": {f"{kind}|{d}|{f}": ui.browser_path(kind, d, f)
+                         for kind, d, f in (("file", browse["dir"], "a.bin"), ("file", browse["dir"], ""),
+                                            ("file", browse["dir"], "missing.bin"), ("file", browse["dir"], "sub"),
+                                            ("folder", browse["dir"], ""), ("folder", browse["dir"], "sub"),
+                                            ("folder", browse["dir"], "a.bin"))}}
+    reports = []
+
+    def run(reader, option, directory, filename, space="FILE_BROWSER", active=None):
+        rows[reader, option].value = "unchanged"
+        context = types.SimpleNamespace(area=None, active_file=active and types.SimpleNamespace(relative_path=active),
+                                        space_data=types.SimpleNamespace(
+            type=space, active_operator=props, params=types.SimpleNamespace(directory=directory, filename=filename)))
+        self = types.SimpleNamespace(reader=reader, option=option, report=lambda kind, text: reports.append(text),
+                                     _import_operator=cls._import_operator)
+        status = sorted(cls.execute(self, context)) if cls.poll(context) else "poll refused"
+        return [status, rows[reader, option].value]
+
+    directory = os.fsencode(browse["dir"])  # the browser's directory is a byte string
+    results["file"] = run("kz3.level", "rtti", directory, "a.bin")
+    results["file_unselected"] = run("kz3.level", "rtti", directory, "")
+    results["folder"] = run("kz3.level", "textures", directory, "")
+    results["folder_selected"] = run("rc.level", "texture_dir", directory, "sub")
+    # A click on a list entry sets the browser's active file; a click on a folder leaves params.filename as it was.
+    results["folder_clicked"] = run("rc.level", "texture_dir", directory, "a.bin", active="sub")
+    results["file_clicked"] = run("kz3.level", "rtti", directory, "", active="a.bin")
+    results["file_folder_clicked"] = run("kz3.level", "rtti", directory, "a.bin", active="sub")
+    results["other_space"] = run("kz3.level", "rtti", directory, "a.bin", space="VIEW_3D")
+    results["tooltips"] = [cls.description(None, types.SimpleNamespace(reader="kz3.level", option=o))
+                           for o in ("rtti", "textures")]
+    results["reports"] = reports
+    return results
 
 
 if CHILD in sys.argv:
@@ -228,8 +293,12 @@ CASES = [
     ("kz3 bad occluders", "kz3.level", core, {"rtti": rtti, "occluders": "yes"}, ["occluders", "yes"]),
 ]
 
+browse = source("browse")  # what the stand-in file browser shows: a file and a folder
+os.makedirs(os.path.join(browse, "sub"), exist_ok=True)
+with open(os.path.join(browse, "a.bin"), "wb") as stream:
+    stream.write(b"\0")
 plan = {"profile": profile, "results": os.path.join(out, "addon-results.json"), "kz3_archive": archive,
-        "cases": [{"reader": r, "input": i, "options": o} for _, r, i, o, _ in CASES]}
+        "browse": {"dir": browse + os.sep}, "cases":[{"reader": r, "input": i, "options": o} for _, r, i, o, _ in CASES]}
 with open(os.path.join(out, "addon-plan.json"), "w", encoding="utf-8") as stream:
     json.dump(plan, stream, indent=1)
 res = run([blender, "-b", "--python-exit-code", "1", "-P", os.path.abspath(__file__), "--", CHILD,
@@ -263,18 +332,72 @@ check(len(dialog["problems_unset"]) == 1 and "needs option game" in dialog["prob
 check(dialog["choice_writes_value"] == "rc3" and dialog["choice_reads_value"] == "rc2",
       f"the profile list reads and writes the option ({dialog})")
 check(dialog["problems_set"] == [], f"no problems once game is set ({dialog['problems_set']})")
-fields = {(row[1], row[2], row[3]) for row in dialog["panel_rc"] if row[0] == "prop"}
-check({("game", "choice", "Game (required)"), ("texture_dir", "folder", "Texture folder"),
-       ("level", "value", "Level"), ("debug_dat", "file", "Level DEBUG.DAT")} <= fields, f"R&C panel fields {fields}")
+
+
+def fields(panel, reader):
+    """Each option the panel shows, in order: (its label line, the property its field edits, whether a
+    use-selection button for this reader and option follows the field)."""
+    shown = []
+    for n, item in enumerate(panel):
+        if item[0] == "prop" and item[1] and n > 0 and panel[n - 1][0] == "label":
+            after = panel[n + 1] if n + 1 < len(panel) else []
+            button = (after[:2] == ["operator", "spindle.import_option_from_browser"]
+                      and after[3] == {"reader": reader, "option": item[1]})
+            shown.append((item[1], panel[n - 1][1], item[2], button))
+    return shown
+
+
+rc_fields = fields(dialog["panel_rc"], "rc.level")
+check({("game", "Game (required)", "choice", False), ("texture_dir", "Texture folder", "value", True),
+       ("level", "Level", "value", False), ("debug_dat", "Level DEBUG.DAT", "value", True)} <= set(rc_fields),
+      f"R&C panel: each option's full label on its own line above its field, paths as text plus the use-selection "
+      f"button {rc_fields}")
+kz3_fields = fields(dialog["panel_kz3"], "kz3.level")
+check({("rtti", "RTTI schema (required)", "value", True), ("entry", "Archive entry (required)", "value", False),
+       ("shared", "Shared cores", "value", False), ("textures", "Texture folder", "value", True),
+       ("occluders", "Occluders", "choice", False)} <= set(kz3_fields), f"KZ3 panel fields for an archive {kz3_fields}")
+props = [item for panel in ("panel_rc", "panel_kz3") for item in dialog[panel] if item[0] == "prop" and item[1]]
+check(props and all(item[3] == "" and item[4] not in ("FILE_PATH", "DIR_PATH") for item in props),
+      f"option fields carry no label of their own and no path subtype (its browse button cannot open in the "
+      f"import browser) {props}")
 labels = [row[1] for row in dialog["panel_rc"] if row[0] == "label"]
 check(any("needs option game" in text for text in labels) and any("rc1" in text for text in labels),
       f"the R&C panel shows the missing game and the option help ({labels})")
-fields = {(row[1], row[2], row[3]) for row in dialog["panel_kz3"] if row[0] == "prop"}
-check({("rtti", "file", "RTTI schema (required)"), ("entry", "value", "Archive entry (required)"),
-       ("shared", "value", "Shared cores"), ("textures", "folder", "Texture folder"),
-       ("occluders", "choice", "Occluders")} <= fields, f"KZ3 panel fields for an archive {fields}")
 check(dialog["file_writes_value"] == "/somewhere/rtti.json"
       and dialog["folder_writes_value"] == "/somewhere/textures", f"path fields write the option ({dialog})")
+# Wrapped help and problem lines fit the side panel's width at its interface scale: Blender cuts a wider line off
+# with an ellipsis. At most 7 pixels a character (the interface font's widest average) after a 24-pixel margin,
+# 46 with an icon.
+counts = {}
+for key, panel in dialog["panel_widths"].items():
+    width, scale = (float(part) for part in key.split("@"))
+    texts = [row[1] for row in panel if row[0] == "label" and row[2] != "NONE"]
+    check(texts and all(len(text) * 7 * scale + 46 * scale <= width for text in texts),
+          f"help and problem lines fit a panel {width:g} px wide at scale {scale:g}: "
+          f"{[t for t in texts if len(t) * 7 * scale + 46 * scale > width]}")
+    counts[key] = (len(texts), max(len(text) for text in texts))
+check(counts["200@1.0"][0] > counts["300@1.0"][0] > counts["600@1.0"][0] and counts["600@1.0"][1] > 48
+      and counts["600@2.0"][0] > counts["600@1.0"][0], f"wrapping follows the panel's width and scale {counts}")
+
+browser = results["from_browser"]
+check("error" not in browser, f"use-selection button: {browser.get('error')}")
+here = browse + os.sep
+check(browser["paths"] == {f"file|{here}|a.bin": os.path.join(browse, "a.bin"), f"file|{here}|": None,
+                           f"file|{here}|missing.bin": None, f"file|{here}|sub": None,
+                           f"folder|{here}|": here, f"folder|{here}|sub": os.path.join(browse, "sub"),
+                           f"folder|{here}|a.bin": here}, f"browser_path {browser['paths']}")
+check(browser["file"] == [["FINISHED"], os.path.join(browse, "a.bin")]
+      and browser["folder"] == [["FINISHED"], here]
+      and browser["folder_selected"] == [["FINISHED"], os.path.join(browse, "sub")]
+      and browser["folder_clicked"] == [["FINISHED"], os.path.join(browse, "sub")]
+      and browser["file_clicked"] == [["FINISHED"], os.path.join(browse, "a.bin")],
+      f"the button fills its own row from the browser's selection {browser}")
+check(browser["file_unselected"] == [["CANCELLED"], "unchanged"] and browser["reports"]
+      and browser["file_folder_clicked"] == [["CANCELLED"], "unchanged"]
+      and browser["other_space"] == ["poll refused", "unchanged"],
+      f"without a selected file, or outside the import browser, the button changes nothing {browser}")
+check(browser["tooltips"][0] == "Use the file selected in the browser" and "folder" in browser["tooltips"][1],
+      f"the button's tooltips {browser['tooltips']}")
 
 # The headless CLI: the same mistakes, and a malformed input, exit 2 with a one-line message and no traceback.
 cli = [blender, "-b", "--factory-startup", "--python-exit-code", "1", "-P",
