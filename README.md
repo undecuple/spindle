@@ -171,6 +171,9 @@ against its SHA-512 before use. Blender 4.2 or later runs; a version other than 
 | `docs/` | Core documentation and the art sources (`docs/assets/make_art.py`) |
 | `nix/` | The pinned toolchain |
 
+For a guided tour of the code, with diagrams of the pipeline, the reader registry and the tests, see
+**[docs/code-map.md](docs/code-map.md)**.
+
 ## Ground rules
 
 - **No game data in this repository,** ever: no extracted assets, captures, keys or real file hashes. Tests are synthetic.
