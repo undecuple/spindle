@@ -189,8 +189,8 @@ For a guided tour of the code, with diagrams of the pipeline, the reader registr
 - texture slots with per-axis wrap, alpha compare, blend and depth state;
 - vertex-colour spaces, raw skin weights and per-instance colours;
 - cameras and object animation;
-- shared helpers for winding, placement, read-back checks, control groups, batch runs and change reports between
-  two conversion outputs.
+- shared helpers for winding, placement, read-back checks, control groups, batch runs with a conversion
+  cache, and change reports between two conversion outputs.
 
 **Readers:** Ratchet & Clank levels, models, textures and materials (`rc.level`, `rc.hd_actor`, `rc.actor`). Killzone 3 is in progress.
 
