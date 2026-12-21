@@ -1,0 +1,35 @@
+# The tests of a pull request: `nix flake check ./nix` builds every check nix/flake.nix lists (the unit tests and each
+# headless Blender suite), on a GitHub-hosted runner. Blender and Node.js come from the pinned nixpkgs revision in nix/flake.lock, through the public
+# binary cache. The Nix store is cached between runs, keyed on the flake files, and trimmed to about 3 GB before saving.
+# This check is not required for merging; it reports.
+name: Flake check
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: flake-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flake-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c  # v32.1.1
+      - name: restore the Nix store cache
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569  # v7.0.2
+        with:
+          primary-key: flake-check-${{ runner.os }}-${{ hashFiles('nix/flake.nix', 'nix/flake.lock') }}
+          restore-prefixes-first-match: flake-check-${{ runner.os }}-
+          gc-max-store-size-linux: 3G
+      - name: nix flake check
+        timeout-minutes: 45
+        run: nix flake check ./nix --print-build-logs --keep-going

@@ -13,7 +13,9 @@ Issues and pull requests are welcome: bug reports, reader fixes, new readers, co
 
 New to the code? [docs/code-map.md](docs/code-map.md) shows where everything is and how the parts connect.
 
-- **Tests:** `nix develop ./nix -c tests/run.sh` must pass, and `nix flake check ./nix` too. Without Nix,
+- **Tests:** `nix develop ./nix -c tests/run.sh` must pass, and `nix flake check ./nix` too. CI runs the latter on
+  every pull request ([.github/workflows/flake-check.yml](.github/workflows/flake-check.yml)); it reports and is not
+  required for merging. Without Nix,
   `python3 tests/run.py --blender PATH` runs the same checks. New behaviour comes with
   a test on synthetic data that the test generates itself.
 - **New test files:** all three read one inventory, `tests/suites.json`. Name a unit test `tests/test_<topic>.py`
