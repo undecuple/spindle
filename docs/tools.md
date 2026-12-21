@@ -12,6 +12,7 @@ placement lives in) comes from the readers.
 | `rig.py` | `organize_controls(armature, groups)` puts named bone subtrees into bone collections (for example Jaw, then Head) | yes |
 | `sidebar.py` | The *View3D › Sidebar › Spindle* panel, with `spindle.change_scene` and `spindle.select_controls` | yes |
 | `batch.py` | Runs many reads or scene builds, one fresh Blender process each, with a read-back of each saved `.blend` | no (it starts Blender) |
+| `combine.py` | Combines finished OBJ, GLB and glTF exports into one new `.blend`, a collection per source, textures packed | yes |
 
 ## Winding
 
@@ -42,6 +43,26 @@ first. Readers store it there, in the object's `properties`.
 - It reproduces Blender's import decomposition, so an untouched object writes nothing.
 - An edited object's world-space change is applied to the original basis, so shear that Blender's location,
   rotation and scale can't hold survives.
+
+## Combining exports
+
+```sh
+blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P spindle/core/combine.py -- \
+    OUT.blend level.glb props.gltf floor.obj
+```
+
+Each source goes into its own collection, named after the file, and every texture is packed. It's for gathering
+converted scenes to inspect, or handing a level and its props to an artist as one file.
+
+The run refuses, and leaves no output, when:
+- the output already exists or isn't a `.blend`;
+- a source isn't OBJ, GLB or glTF;
+- a glTF holds more than one scene;
+- an OBJ's material library is missing;
+- a source imports no polygon mesh;
+- a texture can't be packed.
+
+It runs in its own background Blender process, since it starts from empty factory settings.
 
 ## Read-back checks
 
