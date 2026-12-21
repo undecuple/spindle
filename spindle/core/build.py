@@ -355,11 +355,50 @@ def _stash(data, actions):
         track.mute = True
 
 
-def _finish_action(data, anim):
+def _clock():
+    """Blender's playback rate in frames per second: fps / fps_base (30 / 1.001 is NTSC's 29.97)."""
+    render = bpy.context.scene.render
+    return render.fps / render.fps_base
+
+
+def _timing(anim):
+    """Map a clip's source frame to a Blender frame through seconds: source frames run at the clip's own "fps", and
+    the scene runs at Blender's clock, so a clip of 30 frames at 30 fps lasts one second whatever the scene's rate.
+    The frame may be fractional; the glTF export keeps keys at their exact times (export.py)."""
+    ratio = _clock() / anim.get("fps", 30)
+    return lambda frame: frame * ratio
+
+
+def _fcurves(action):
+    """Every F-curve of an action: the slotted layout's channel bags (Blender 4.4+), else the legacy list."""
+    layers = getattr(action, "layers", None)
+    if layers:
+        return [c for layer in layers for strip in layer.strips for bag in strip.channelbags for c in bag.fcurves]
+    return list(getattr(action, "fcurves", []))
+
+
+REST = (("location", (0, 0, 0)), ("rotation_quaternion", (1, 0, 0, 0)), ("scale", (1, 1, 1)))
+TRACK_PATHS = (("location", "location"), ("rotation_quaternion", "rotation"), ("scale", "scale"))
+
+
+def _finish_action(data, anim, rest_keys=()):
+    """Name the action and make its keys linear: source keys are samples, and glTF LINEAR keeps them exactly.
+
+    rest_keys are (pose bone, path) pairs the clip doesn't key: they get rest keys at the clip's first and last
+    frame, so every clip poses the whole skeleton in Godot, as a sampled export did."""
     action = data.action
     action.name = anim["name"]
     action.use_fake_user = True
     action["spindle_fps"] = anim.get("fps", 30)
+    if rest_keys:
+        first, last = action.frame_range
+        for pose, path in rest_keys:
+            setattr(pose, path, dict(REST)[path])
+            for frame in sorted({first, last}):
+                pose.keyframe_insert(path, frame=frame)
+    for curve in _fcurves(action):
+        for key in curve.keyframe_points:
+            key.interpolation = "LINEAR"
     return action
 
 
@@ -368,20 +407,24 @@ def _animate(armature, animation, space):
     stashed = []
     for anim in animation:
         data.action = None
+        frame_of = _timing(anim)
+        keyed = set()
         for track in anim["tracks"]:
             pose = armature.pose.bones[track["bone"]]
             pose.rotation_mode = "QUATERNION"
             for k, frame in enumerate(track["frames"]):
                 if "location" in track:
                     pose.location = Vector(track["location"][k]) * space.scale
-                    pose.keyframe_insert("location", frame=frame)
+                    pose.keyframe_insert("location", frame=frame_of(frame))
                 if "rotation" in track:
                     pose.rotation_quaternion = track["rotation"][k]
-                    pose.keyframe_insert("rotation_quaternion", frame=frame)
+                    pose.keyframe_insert("rotation_quaternion", frame=frame_of(frame))
                 if "scale" in track:
                     pose.scale = track["scale"][k]
-                    pose.keyframe_insert("scale", frame=frame)
-        stashed.append(_finish_action(data, anim))
+                    pose.keyframe_insert("scale", frame=frame_of(frame))
+            keyed |= {(pose.name, path) for path, key in TRACK_PATHS if key in track}
+        rest = [(pose, path) for pose in armature.pose.bones for path, _ in REST if (pose.name, path) not in keyed]
+        stashed.append(_finish_action(data, anim, rest))
     _stash(data, stashed)
     for pose in armature.pose.bones:
         pose.location, pose.rotation_quaternion, pose.scale = (0, 0, 0), (1, 0, 0, 0), (1, 1, 1)
@@ -397,6 +440,7 @@ def _animate_object(obj, spec, animation, space):
     stashed = []
     for anim in animation:
         data.action = None
+        frame_of = _timing(anim)
         track = anim["tracks"][0]
         previous = None
         for k, frame in enumerate(track["frames"]):
@@ -409,7 +453,7 @@ def _animate_object(obj, spec, animation, space):
             previous = rotation
             obj.location, obj.rotation_quaternion, obj.scale = location, rotation, scale
             for path in ("location", "rotation_quaternion", "scale"):
-                obj.keyframe_insert(path, frame=frame)
+                obj.keyframe_insert(path, frame=frame_of(frame))
         stashed.append(_finish_action(data, anim))
     _stash(data, stashed)
     obj.matrix_basis = rest
