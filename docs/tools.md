@@ -94,7 +94,17 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/readback.py --
 - weights sum to 1, except on meshes flagged `spindle_skin_weights: "raw"` (skin `normalize: false`), where each weight must be 0 to 1;
 - moving the strongest bone of vertex 0 deforms the mesh, and restoring the bone restores it.
 
-**Animated objects:** finite transforms, bone poses and deformed vertices at the first, middle and last frame.
+**Animated objects:** each clip is played on its own: the active action and every NLA strip's action, each with its
+slot. The builder leaves every clip on a muted NLA track with no active action, so the scene as saved plays none of
+them. At every key frame of the clip and at its first, middle and last frame, these must hold:
+- the transform is finite and within 100,000 units of the origin;
+- the bone poses are finite;
+- the vertices of meshes skinned to the rig deform to finite points.
+
+A problem names the clip and the frame, for example `animation mover: clip long: broken transform at frame 13`.
+Afterwards the active action and slot, the NLA settings and mute flags, every value the clips animate and the scene
+frame are as they were, also when a check raises. An object in NLA tweak mode is checked as it stands, at its tweaked
+clip's frames. `tests/blender_readback.py` (flake check `readback`) covers this on synthetic clips.
 
 The script prints each problem and exits 1 if there are any.
 
