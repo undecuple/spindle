@@ -8,6 +8,7 @@ knows a game format.
 |---|---|---|
 | `schema.py` | The neutral scene format: its documentation and `validate()` | no |
 | `registry.py` | `Reader`, the `registry`, and `load_formats()`, which finds `formats/<title>/` packages | no |
+| `files.py` | `write_once(path, data)` for the files a reader writes beside the conversion, such as decoded textures: created once, reused when the bytes match, never overwritten | no |
 | `build.py` | `build(scene, folder)`: textures, materials, meshes, skins, skeletons, animations and instanced objects in a new collection | yes |
 | `export.py` | `export_gltf(path, collection)` with the Godot settings | yes |
 | `cli.py` | Headless commands for local builds and tests | yes |
@@ -105,6 +106,9 @@ reader cannot use) is reported as the reader's refusal: exit 2 on the command li
 **A reader:**
 - reads only the file it's given;
 - never writes into the player's folder;
+- writes the files it does write (decoded textures) with `files.write_once`, under names that say which source
+  they came from, so a shared folder never has a file replaced: one with the same bytes is reused, one with other
+  bytes stops the read;
 - holds no keys;
 - returns a scene that passes `schema.validate()`.
 

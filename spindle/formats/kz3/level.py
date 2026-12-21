@@ -9,7 +9,10 @@ and counted on the level's root object, never guessed):
   object per part, placed by the part's Transform);
 - materials from each primitive's RenderEffectResource (its first technique: render pass state and texture
   bindings);
-- textures (DXT1/3/5) written as DDS files into the folder given by the "textures" option.
+- textures (DXT1/3/5) written as DDS files into the folder given by the "textures" option, named after the level
+  (kz3_<level>_<index>.dds, kz3_<level>__<shared core>_<index>.dds; "_data" before the extension for non-colour
+  use), so several levels can share one folder. A file is created once: one that already holds the same bytes is
+  reused, and one with other bytes (an unrelated or edited file) stops the read; it is never overwritten.
 
 Objects that share a mesh resource share one scene mesh, so Blender and the exported glTF keep the instancing.
 """
@@ -18,6 +21,7 @@ import os
 import re
 from collections import Counter
 
+from ...core import files as _files
 from . import geometry, textures
 from .rttibin import FormatError, enum_name, enum_number, reference_key
 
@@ -109,6 +113,7 @@ class Level:
     def __init__(self, files, texture_dir=None, keep_occluders=False):
         self.files, self.main = files, files[0]
         self.texture_dir = texture_dir
+        self.name = "level"  # build() sets the level's own name; texture file names start with it
         self.keep_occluders = keep_occluders
         self.counts = Counter()
         self.unresolved = set()
@@ -140,6 +145,7 @@ class Level:
 
     # scene
     def build(self, name):
+        self.name = name
         root = self._add_object({"name": name})
         instances = [o for o in self.main.objects if o.cls == "StaticMeshInstance"]
         for obj in instances:
@@ -434,6 +440,23 @@ class Level:
             spec["textures"] = slots
         return spec
 
+    def _texture_stem(self, tex):
+        """The texture's file name without extension: the level's name, then the core that holds the texture
+        (left out for the level's own core) and the texture's index in it. Stable across runs and option order."""
+        level = _slug(self.name) or "level"
+        if tex.file is self.main:
+            return f"kz3_{level}_{tex.index}"
+        if not hasattr(self, "_core_names"):
+            # Each shared core by its own name; two with the same name (in different archive folders) keep their
+            # position in the shared list as well, so they never write to one file.
+            names = {}
+            for f in self.files[1:]:
+                core = os.path.basename(f.name.replace("\\", "/"))
+                names[f.key] = _slug(core[:-5] if core.lower().endswith(".core") else core) or f.key
+            counts = Counter(names.values())
+            self._core_names = {k: n if counts[n] == 1 else f"{n}_{k}" for k, n in names.items()}
+        return f"kz3_{level}__{self._core_names[tex.file.key]}_{tex.index}"
+
     def _texture(self, tex, colorspace):
         key = (id(tex), colorspace)
         if key in self._texture_cache:
@@ -449,10 +472,12 @@ class Level:
                 self.count(reason + " (not read)")
             else:
                 pixels = textures.top_level(info, tex.blob, tex.file.stream)
-                stem = f"kz3_{tex.file.key}_{tex.index}" + ("" if colorspace == "sRGB" else "_data")
+                stem = self._texture_stem(tex) + ("" if colorspace == "sRGB" else "_data")
                 path = os.path.join(self.texture_dir, stem + ".dds")
-                with open(path, "wb") as out:
-                    out.write(textures.dds(info, pixels))
+                try:
+                    _files.write_once(path, textures.dds(info, pixels))
+                except _files.Conflict as error:
+                    raise FormatError(f"textures folder: {error}") from None
                 self.textures.append({"name": stem, "path": path, "colorspace": colorspace})
                 self.count("textures written")
                 result = (len(self.textures) - 1, textures.FORMATS[info.format][2])

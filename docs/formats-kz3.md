@@ -34,7 +34,7 @@ blender ... -- read kz3.level LEVEL.core OUT.glb --option rtti=RTTI.json --optio
 | `rtti` | The RTTI schema (JSON) dumped from the player's own executable. Required; the environment variable `SPINDLE_KZ3_RTTI` also works. |
 | `entry` | With a `.psarc` input: the level core's path in the archive (case-insensitive; a unique tail such as `lumps/x.core` is enough). |
 | `shared` | Cores whose objects the level references by id (shared textures and meshes), separated by `;`. Archive paths for an archive input, file paths otherwise. |
-| `textures` | Folder for the decoded textures (DDS). It must be outside the input's folder. Without it, materials list their samplers but get no images. |
+| `textures` | Folder for the decoded textures (DDS). It must be outside the input's folder, and several levels may share it (see "Texture files" below). Without it, materials list their samplers but get no images. |
 | `occluders` | `1` keeps depth-only (occluder) primitives. Default `0`. |
 
 **In Blender,** *File › Import › Game file*, with the reader `Killzone 3 level core`, shows the same options in its
@@ -62,6 +62,18 @@ this repository. Making it is a step of each port's local build.
   - cull mode, blend mode, alpha test and depth write;
   - every texture binding as a texture slot with its sampler name and raw values in `source`;
   - the raw render-pass values in the material's properties.
+
+**Texture files.** Each texture is written once, named after the level (the main core's name without `.core`)
+and the core that holds it:
+- `kz3_<level>_<index>.dds` for a texture of the level's own core;
+- `kz3_<level>__<shared core>_<index>.dds` for one from a shared core;
+- `_data` before `.dds` for a texture used as non-colour data.
+
+Names are made file-safe (lower case, other characters as `_`). So several levels share one folder without
+touching each other's files. A file that already holds the same bytes is reused, so reading a level again into
+the same folder is fine. A file with other bytes stops the read with exit code 2 and is left as it is: an
+unrelated file, a texture edited since, or a different level of the same name. Move it away or choose another
+folder.
 
 ## Format notes
 
@@ -125,7 +137,10 @@ nix develop ./nix -c tests/run.sh       # includes tests/test_kz3.py and tests/k
   - every planted fault: bad magic, truncation, trailing bytes, a wrong stored length, a class missing from the
     schema, a missing schema, a textures folder inside the input, an encrypted archive, a missing `.corestream`,
     payload extents, unknown storage, index topology, texture sizes, zero-scale transforms and a primitive outside
-    its bounds.
+    its bounds;
+  - the textures folder: an unrelated file and an edited texture where a texture goes are refused and left as
+    they are, a second read reuses identical files, two levels share one folder without touching each other's
+    files, and a different level of the same name is refused.
 - `tests/kz3_cli.sh` runs the real CLI in Blender on the files and on the archive, checks both GLBs
   (`tests/check_kz3_glb.py`) and checks that a read without the schema exits with 2.
 - `tests/blender_addon.py` imports both input forms through the installed add-on's *Game file* operator, and checks

@@ -300,6 +300,78 @@ class PayloadTest(unittest.TestCase):
         self.assertFalse(sheared)
 
 
+class TextureFolderTest(Kz3Case):
+    """The textures folder may hold other files: the reader names its files after the level, reuses a file that
+    already holds the same bytes and never overwrites one that holds anything else."""
+
+    def folder(self, name):
+        return os.path.join(self.out, name)
+
+    def snapshot(self, folder):
+        out = {}
+        for name in sorted(os.listdir(folder)):
+            with open(os.path.join(folder, name), "rb") as f:
+                out[name] = f.read()
+        return out
+
+    def names(self):
+        """The file names a read writes, learnt from a read into a folder of its own."""
+        scene = self.read(textures=self.folder("probe"))
+        return [os.path.basename(t["path"]) for t in scene["textures"]]
+
+    def refused(self, **extra):
+        with self.assertRaises(rttibin.FormatError) as caught:
+            self.read(**extra)
+        self.assertIn("already exists", str(caught.exception))
+
+    def test_unrelated_file_is_never_overwritten(self):
+        target = self.folder("textures")
+        os.makedirs(target)
+        planted = os.path.join(target, self.names()[0])
+        with open(planted, "wb") as f:
+            f.write(b"the player's own file")
+        self.refused(textures=target)
+        with open(planted, "rb") as f:
+            self.assertEqual(f.read(), b"the player's own file")
+
+    def test_rebuild_reuses_its_files_and_keeps_edits(self):
+        target = self.folder("textures")
+        first = self.snapshot(os.path.dirname(self.read(textures=target)["textures"][0]["path"]))
+        self.assertEqual(len(first), 3)
+        self.read(textures=target)  # the same bytes again: reused, not an error
+        self.assertEqual(self.snapshot(target), first)
+        edited = os.path.join(target, sorted(first)[0])
+        with open(edited, "ab") as f:
+            f.write(b"touched up")
+        self.refused(textures=target)
+        self.assertEqual(self.snapshot(target)[sorted(first)[0]], first[sorted(first)[0]] + b"touched up")
+
+    def test_two_levels_share_a_folder(self):
+        core = fx.build()["level.core"]
+        base = bytes(range(32))  # the top level of the level's own 8x8 DXT1 texture
+        self.assertEqual(core.count(base), 1)
+        other = core.replace(base, bytes(range(100, 132)))
+        self.rewrite("other.core", other)
+        self.rewrite("other.corestream", fx.build()["level.corestream"])
+        target = self.folder("textures")
+        self.read(textures=target)
+        first = self.snapshot(target)
+        scene = self.read(path=os.path.join(self.data, "other.core"), textures=target)
+        both = self.snapshot(target)
+        self.assertEqual({n: both[n] for n in first}, first)
+        self.assertEqual(len(both), 6)
+        with open(scene["textures"][0]["path"], "rb") as f:
+            self.assertEqual(f.read()[128:], bytes(range(100, 132)))
+        # Must fail: a different level of the same name (another folder, other pixels) is refused, not mixed in.
+        elsewhere = os.path.join(self.tmp.name, "elsewhere")
+        os.makedirs(elsewhere)
+        for name, data in (("level.core", other), ("level.corestream", fx.build()["level.corestream"])):
+            with open(os.path.join(elsewhere, name), "wb") as f:
+                f.write(data)
+        self.refused(path=os.path.join(elsewhere, "level.core"), textures=target)
+        self.assertEqual(self.snapshot(target), both)
+
+
 class BoundsTest(Kz3Case):
     def test_primitive_outside_its_box_is_left_out(self):
         rtti = fx.schema()
