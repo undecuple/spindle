@@ -5,18 +5,20 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from spindle.core import batch, cache  # noqa: E402
+from spindle.core import batch, cache, files  # noqa: E402
 
 
 class FakeBlender:
     """Stands in for Blender: cli.py read/scene writes OUT (and its sidecar with option sidecar=1), the .blend and,
-    with option textures=DIR, one texture per job into DIR; then the --record list. readback.py does nothing."""
+    with option textures=DIR, one texture per job into DIR the way readers do (files.write_once: created, reused
+    when the bytes match, exit 2 when they don't); then the --record list. readback.py does nothing."""
 
     def __init__(self):
         self.builds = []
@@ -45,14 +47,18 @@ class FakeBlender:
             Path(cache.sidecar_path(out)).write_text("colours " + seed)
         if blend:
             Path(blend).write_text("blend " + seed)
-        textures = []
+        textures, created = [], []
         if options.get("textures"):
             os.makedirs(options["textures"], exist_ok=True)
             tex = os.path.join(options["textures"], Path(inp).stem + ".dds")
-            Path(tex).write_text("texture " + seed)
+            try:
+                if files.write_once(tex, ("texture " + seed).encode()):
+                    created.append(tex)
+            except files.Conflict:
+                raise subprocess.CalledProcessError(2, cmd) from None
             textures.append(tex)
         if record:
-            Path(record).write_text(json.dumps({"outputs": [out], "textures": textures}))
+            Path(record).write_text(json.dumps({"outputs": [out], "textures": textures, "created": created}))
 
 
 def digest_tree(path):
@@ -187,6 +193,54 @@ class CacheTests(unittest.TestCase):
         with self.assertRaises(cache.CacheError):
             self.run_batch(skip_existing=False)
         self.assertEqual(edited.read_text(), "touched up")
+
+    def test_hand_copied_output_stays_unowned(self):
+        """A cache hit whose output is already in place, as a copy made by hand, must not take that copy over: a
+        later change of the input leaves it alone (an error, or a skip with --skip-existing)."""
+        job = {"reader": "demo.level", "input": str(self.src / "a.lvl"), "output": str(self.out / "asset.glb"),
+               "options": {"sidecar": "1"}}
+        self.run_batch([job])
+        elsewhere = self.root / "copy"
+        elsewhere.mkdir()
+        copy = elsewhere / "asset.glb"
+        copy.write_bytes((self.out / "asset.glb").read_bytes())
+        other = dict(job, output=str(copy))
+        fake, store, _ = self.run_batch([other])
+        self.assertEqual((fake.builds, store.stats.restored), ([], 1))  # the missing sidecar came from the cache
+        self.assertFalse(store.owned(str(copy)))
+        self.assertTrue(store.owned(cache.sidecar_path(str(copy))))
+        self.run_batch([other])  # up to date: still not the cache's
+        mine = copy.read_bytes()
+        (self.src / "a.lvl").write_text("level a, edited")
+        with self.assertRaises(cache.CacheError):
+            self.run_batch([other])
+        fake, _, done = self.run_batch([other], skip_existing=True)
+        self.assertEqual((fake.builds, done, copy.read_bytes()), ([], 0, mine))
+
+    def test_reused_texture_keeps_its_owner(self):
+        """Two jobs reading one input into one texture folder: the first writes the texture, the second only reuses
+        it. The entry tells them apart, and the reused file stays the first job's."""
+        tex_dir = self.root / "textures"
+        first = {"reader": "demo.level", "input": str(self.src / "a.lvl"), "output": str(self.out / "a.glb"),
+                 "options": {"textures": str(tex_dir)}}
+        second = dict(first, output=str(self.out / "a-again.glb"))
+        fake, store, done = self.run_batch([first, second])
+        self.assertEqual(done, 2)
+        texture = str(tex_dir / "a.dds")
+        self.assertEqual(store.index[texture]["job"], str(self.out / "a.glb"))
+        roles = {}
+        for entry in self.entries():
+            data = json.loads((entry / "entry.json").read_text())
+            roles[Path(data["made from"]["output name"]).stem] = sorted(f["role"] for f in data["files"])
+        self.assertEqual(roles, {"a": ["output", "texture"], "a-again": ["output", "shared texture"]})
+
+    def test_no_cache_refuses_an_existing_sidecar(self):
+        planted = Path(cache.sidecar_path(str(self.out / "a.glb")))
+        planted.write_bytes(b"colours the player keeps")
+        with self.assertRaises(FileExistsError), contextlib.redirect_stdout(io.StringIO()):
+            batch.run(self.jobs, runner=FakeBlender())
+        self.assertEqual(planted.read_bytes(), b"colours the player keeps")
+        self.assertFalse((self.out / "a.glb").exists())
 
     def test_reconversion_replaces_its_own_textures(self):
         self.run_batch()

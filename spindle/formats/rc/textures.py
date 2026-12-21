@@ -11,6 +11,7 @@ import tempfile
 import zlib
 from pathlib import Path
 
+from ...core import files
 from .binary import read
 
 DXT = {134: b"DXT1", 135: b"DXT3", 136: b"DXT5"}
@@ -102,7 +103,8 @@ class TextureFolder:
 
     folder: the texture_dir option, or None for a new temporary folder (kept: Blender loads from it after the reader
     returns). tag names the source (game and level, see source_tag) and prefixes every file name, so several levels
-    can share one folder. Files are created once; an existing file with other bytes is an error, never overwritten.
+    can share one folder. Files are created once (core files.write_once); an existing file with other bytes is an
+    error, never overwritten.
 
     A texture_dir is refused when it is the input's folder, inside it, or one of its ancestors. For an extracted HD
     levelN folder the guarded folder is the one holding the levelN folders (the extracted dump), so a sibling of the
@@ -128,11 +130,9 @@ class TextureFolder:
         if os.sep in name or (os.altsep and os.altsep in name) or name in ("", ".", ".."):
             raise ValueError(f"Bad texture file name {name!r}")
         path = self.path / f"{self.tag}_{name}"
-        if path.exists():
-            if path.read_bytes() != data:
-                raise ValueError(f"texture file {path.name} already exists in texture_dir with other contents "
-                                 "(another copy of this level?); choose another texture_dir")
-            return str(path)
-        with path.open("xb") as stream:
-            stream.write(data)
+        try:
+            files.write_once(str(path), data)
+        except files.Conflict:
+            raise ValueError(f"texture file {path.name} already exists in texture_dir with other contents "
+                             "(another copy of this level?); choose another texture_dir") from None
         return str(path)

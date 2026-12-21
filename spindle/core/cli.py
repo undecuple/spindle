@@ -9,7 +9,8 @@ Commands:
                                                   run a reader on the player's file, build and export
 Export options for scene and read: --cameras (include cameras, for cinematic tools; ports leave them out) and
 --instance-colors sidecar|inline (where per-instance vertex colours go; default sidecar). --record FILE writes a
-JSON list of what the build wrote and the texture files it used, for the batch runner's conversion cache.
+JSON list of what the build wrote, the texture files it used and which of those the reader created, for the batch
+runner's conversion cache.
 
 Before a read, the options are checked against what the reader declares (registry.check_options, the same check
 the import dialog runs): an unknown option, a missing required one or a value outside its choices exits with 2. So
@@ -29,7 +30,7 @@ if ROOT not in sys.path:
 
 import bpy  # noqa: E402
 
-from spindle.core import build, export, registry, schema  # noqa: E402
+from spindle.core import build, export, files, registry, schema  # noqa: E402
 
 
 def empty_scene():
@@ -37,14 +38,16 @@ def empty_scene():
 
 
 def write_record(path, scene, folder, out, blend):
-    """List the files this build wrote and the texture files it used (absolute paths), as JSON."""
+    """List the files this build wrote, the texture files it used and, of those, the ones the reader created rather
+    than found already in place (absolute paths), as JSON."""
     outputs = [os.path.abspath(out)] + [p for p in (export.sidecar_path(os.path.abspath(out)),) if os.path.isfile(p)]
     if blend:
         outputs.append(os.path.abspath(blend))
     textures = [t["path"] if os.path.isabs(t["path"]) else os.path.join(folder, t["path"])
                 for t in scene.get("textures") or []]
     with open(path, "w", encoding="utf-8") as stream:
-        json.dump({"outputs": outputs, "textures": [os.path.abspath(t) for t in textures]}, stream, indent=1)
+        json.dump({"outputs": outputs, "textures": [os.path.abspath(t) for t in textures],
+                   "created": list(files.created)}, stream, indent=1)
 
 
 def finish(scene, folder, out, blend, cameras=False, instance_colors="sidecar", record=None):

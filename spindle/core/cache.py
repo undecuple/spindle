@@ -13,10 +13,12 @@ A job's key is the SHA-256 of:
 - every SPINDLE_* environment variable, and the content of any file one names.
 
 An entry holds copies of the job's outputs: the .glb, its instance-colour sidecar, the .blend, and, for a reader
-job, the texture files the reader wrote, all with their SHA-256. A hit checks every copy against its hash; an entry
-that fails is removed and the job converted again. outputs.json in the cache folder records every file the cache
-put in place and its hash: only such a file, unchanged since, is replaced or removed by a later run. Any other
-existing output is left alone, and the job is an error, as without the cache.
+job, the texture files the reader used ("texture" for one it created, "shared texture" for one it found in place
+with the same bytes), all with their SHA-256. A hit checks every copy against its hash; an entry that fails is
+removed and the job converted again. outputs.json in the cache folder records every file the cache put in place
+(a build wrote it, or a hit copied it) and its hash: only such a file, unchanged since, is replaced or removed by
+a later run. A file that was already in place with the right bytes (a copy made by hand, a texture another job
+wrote) is never recorded. Any other existing output is left alone, and the job is an error, as without the cache.
 
 Layout: CACHE/entries/KEY[:2]/KEY/{entry.json, 0, 1, ...} and CACHE/outputs.json. Entries are written to a
 temporary folder and renamed into place. The folder may be deleted at any time; run one batch per cache folder
@@ -31,6 +33,9 @@ import sys
 import uuid
 
 ENTRY_FORMAT = "spindle/cache-entry"
+# Roles of the files a build itself writes. A "shared texture" was already in place, with the same bytes, before
+# the build: it is stored in the entry but never becomes the cache's own.
+WRITTEN_ROLES = ("output", "sidecar", "blend", "texture")
 FORMAT_VERSION = 1
 SPINDLE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -253,7 +258,9 @@ class Cache:
         return items
 
     def restore(self, key, files, job):
-        """Put an entry's files in place. Returns the number of files copied (0: everything was up to date)."""
+        """Put an entry's files in place. Returns the number of files copied (0: everything was up to date).
+        Only a file copied here becomes the cache's own: one already in place with the same bytes keeps whatever
+        ownership it had, so a copy made by hand is never taken over."""
         targets = self.targets(files, job)
         for item, target in targets:
             if os.path.isfile(target) and sha256_file(target) == item["sha256"]:
@@ -262,7 +269,6 @@ class Cache:
         copied = 0
         for item, target in targets:
             if os.path.isfile(target) and sha256_file(target) == item["sha256"]:
-                self.record(target, item["sha256"], job)
                 continue
             os.makedirs(os.path.dirname(target), exist_ok=True)
             temp = f"{target}.spindle-cache-{uuid.uuid4().hex[:8]}"

@@ -110,7 +110,9 @@ python3 spindle/core/batch.py jobs.json [--blender PATH] [--skip-existing] [--ca
 `readback.py` in a second process.
 
 **Existing outputs** are an error, unless `--skip-existing` is given. That option leaves them untouched and
-unverified.
+unverified. Every place the job writes counts: the `.glb`, its instance-colour sidecar (`OUT.instance-colors.bin`)
+and the `.blend`. Readers never replace a texture file either: one already in place with the same bytes is reused,
+and one with other bytes stops the job.
 
 **A missing output** after a successful run is an error.
 
@@ -182,8 +184,9 @@ A file the reader opens that none of these name is outside the key. Such a reade
 
 **What an entry holds.** Copies of the job's outputs, each with its SHA-256:
 - the `.glb`, its instance-colour sidecar and the `.blend`;
-- for a reader job, the texture files the reader wrote (outside the input's folder). `cli.py --record FILE`
-  lists them for the runner.
+- for a reader job, the texture files the reader used (outside the input's folder): role `texture` for a file it
+  created, `shared texture` for one it found already in place with the same bytes and only reused.
+  `cli.py --record FILE` lists them, and which ones the reader created, for the runner.
 
 **A hit** puts any missing or different output back from the entry, or does nothing when everything is already in
 place. The read-back step is not repeated: the entry was checked when it was made.
@@ -192,6 +195,9 @@ place. The read-back step is not repeated: the entry was checked when it was mad
 or a copy that is missing or doesn't match, is removed and the job is converted again.
 
 **Safe replacement.** `outputs.json` in the cache folder records every file the cache put in place, and its hash.
+- A file is recorded only when Spindle actually wrote it there: a build created or replaced it, or a hit copied
+  it from an entry. A file that was already in place with the right bytes, such as a copy made by hand or a
+  texture another job wrote, is never recorded, so it never becomes the cache's to replace or remove.
 - When a job's inputs change, the files the cache wrote for it are removed and the job is converted again.
 - Only files the cache wrote, and unchanged since, are ever replaced or removed.
 - Any other file where an output goes stops the run, as without the cache. `--skip-existing` skips that job
@@ -219,7 +225,10 @@ covers the change report on synthetic glTF, `.gltf`, scene, DDS, PNG and sidecar
 - a changed option or tool version invalidates;
 - damaged entries are found and redone;
 - deleted outputs and textures come back;
-- files the cache didn't write are never replaced.
+- files the cache didn't write are never replaced;
+- a copy made by hand where a hit's output goes stays unowned, across a later change of the input;
+- a texture one job wrote and another reused stays the first job's, and the entries tell the two apart;
+- without the cache, an existing instance-colour sidecar stops the job.
 
 `tests/blender_cache.py` runs the same cycle with real builds: convert, up to date, restore a deleted `.glb`,
 convert again after a texture change.
