@@ -78,6 +78,27 @@ def psarc(path, entries, codec="zlib", compress=True):
     return path
 
 
+def corrupt_blocks(path):
+    """Overwrite 8 bytes inside every compressed one-block entry after the manifest of a PSARC that psarc() wrote, so
+    the codec refuses the block; returns how many blocks were damaged."""
+    with open(path, "rb") as stream:
+        data = bytearray(stream.read())
+    _, _, _, _, stride, count, block, _ = struct.unpack_from(">4sI4s5I", data, 0)
+    table = 32 + count * stride
+    damaged = 0
+    for i in range(1, count):
+        row = 32 + i * stride
+        first = struct.unpack_from(">I", data, row + 16)[0]
+        size = int.from_bytes(data[row + 20:row + 25], "big")
+        offset = int.from_bytes(data[row + 25:row + 30], "big")
+        stored = struct.unpack_from(">H", data, table + 2 * first)[0]
+        if size <= block and 16 <= stored != size:
+            data[offset + 8:offset + 16] = b"\xff" * 8
+            damaged += 1
+    with open(path, "wb") as stream:
+        stream.write(data)
+    return damaged
+
 def ighw(sections, extra=b""):
     """An IGHW 1.1 resource. sections: [(kind, payload, count, width)]; returns (bytes, {kind: offset}).
 

@@ -11,9 +11,9 @@ sys.path.insert(0, HERE)
 import rc_fixtures as fx  # noqa: E402
 from rc_fixtures import pack  # noqa: E402
 from test_rc_later_level import shader_record, textures_dat  # noqa: E402
-from spindle.core import schema  # noqa: E402
+from spindle.core import registry, schema  # noqa: E402
 from spindle.formats import rc  # noqa: E402
-from spindle.formats.rc import actors  # noqa: E402
+from spindle.formats.rc import actors, binary  # noqa: E402
 
 UID = 0x0123456789ABCDEF
 BROKEN = 0x42
@@ -171,6 +171,22 @@ class ActorTest(unittest.TestCase):
             actors.weights(bytes(16), 0, 1, [10])
         with self.assertRaises(ValueError):
             actors.weights(struct.pack(">6xh", 4)[::-1], 0, 0, [10, 7])   # byte-swapped tag
+
+    def test_corrupt_archive_block_is_a_reader_error(self):
+        # Every later-game reader of a level cache, with zlib and lzma blocks: a damaged block is refused as the
+        # reader's malformed input (registry.ReaderError, exit 2), not an unhandled codec error.
+        registry.load_formats()
+        cache(self.path)
+        source = binary.Archive(self.path)
+        entries = [(name, source.entry(i)) for i, name in enumerate(source.names, 1)]
+        for codec in ("zlib", "lzma"):
+            fx.psarc(self.path, entries, codec)
+            self.assertGreater(fx.corrupt_blocks(self.path), 0)
+            for reader in ("rc.actor", "rc.level"):
+                with self.subTest(codec=codec, reader=reader):
+                    with self.assertRaisesRegex(registry.ReaderError, f"^{reader}: .*Corrupt PSARC {codec} block"):
+                        registry.run_reader(registry.registry.get(reader), self.path,
+                                            {"game": "a4o", "texture_dir": os.path.join(self.tmp.name, "tex")})
 
     def test_wrong_profile_fails(self):
         cache(self.path)
