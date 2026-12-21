@@ -11,7 +11,7 @@ knows a game format.
 | `build.py` | `build(scene, folder)`: textures, materials, meshes, skins, skeletons, animations and instanced objects in a new collection | yes |
 | `export.py` | `export_gltf(path, collection)` with the Godot settings | yes |
 | `cli.py` | Headless commands for local builds and tests | yes |
-| `ui.py` | Preferences (game folder, export folder) and the File > Import / Export entries | yes |
+| `ui.py` | Preferences (game folder, export folder) and the File > Import / Export entries, with the import dialog's reader options | yes |
 
 ## Blender
 
@@ -38,7 +38,28 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- read
 Exit codes:
 - 0: done;
 - 1: the build or export failed;
-- 2: bad arguments, an unknown reader, a missing input, or a scene that fails validation.
+- 2: bad arguments, an unknown reader, a missing input, reader options that do not fit the reader (unknown, missing
+  or outside their choices), an input the reader refuses (malformed, or an option value it cannot use), or a scene
+  that fails validation. The message is one line, without a traceback.
+
+## Importing in Blender
+
+*File › Import › Game file (Spindle readers)* opens a file browser. Its side panel has the reader list and, below it,
+the selected reader's options, as the reader declares them: a list for options with fixed choices (such as the R&C
+game profile), a path field for files and folders (such as the Killzone 3 RTTI schema or a texture folder), and a
+text field for the rest (such as an archive entry or a `;`-separated list of shared cores). Required options are
+marked "(required)"; *Explain the options* shows each option's help. Until every required option has a value, the
+panel lists what is missing, and Import reports it instead of reading.
+
+The dialog and the CLI check options with the same code (`registry.run_reader`), so an option that works as
+`--option KEY=VALUE` works in the dialog under the same name. From a script, pass options as name and value:
+
+```python
+bpy.ops.spindle.import_game(filepath="/path/to/PS3arc.psarc", reader="rc.level",
+                            options=[{"name": "game", "value": "rc1"}, {"name": "texture_dir", "value": "/tmp/tex"}])
+```
+
+A script's options are exactly the ones it passes; values typed into the dialog earlier are not added to them.
 
 ## Adding a reader (formats/<title>/)
 
@@ -46,7 +67,7 @@ A title's package defines `register_readers(registry)`, and the core imports it 
 
 ```python
 # spindle/formats/demo/__init__.py
-from ...core.registry import Reader
+from ...core.registry import Option, Reader
 
 def read_level(path, options):
     scene = {"schema": "spindle/scene", "version": 1, "name": "level",
@@ -55,10 +76,31 @@ def read_level(path, options):
 
 def register_readers(registry):
     registry.add(Reader(id="demo.level", title="demo", label="Demo level",
-                        extensions=(".lvl",), read=read_level))
+                        extensions=(".lvl", ".pak"), read=read_level,
+                        options={"game": Option("game profile", required=True, choices=("demo1", "demo2")),
+                                 "entry": Option("the level's path in a .pak", required_for=(".pak",)),
+                                 "textures": Option("folder for decoded textures", kind="folder")}))
 ```
 
 **Reader ids** look like `<title>.<name>`, in lower case.
+
+**Options.** A reader declares every option it reads, by name (lower case, digits and `_`), as an `Option`:
+
+| Field | Meaning |
+|---|---|
+| `help` | One line for the docs and the dialog's *Explain the options* |
+| `required` | The reader cannot run without it |
+| `required_for` | Required only for inputs with these extensions, such as `(".psarc",)` |
+| `env` | An environment variable that stands in for a missing required option |
+| `default` | What the reader uses when it is not given; shown, never filled in (the reader applies its own default) |
+| `choices` | The allowed values, lower case; matched without regard to case. The dialog shows a list |
+| `kind` | `text` (default), `file` or `folder`: how the dialog shows it |
+| `label` | The dialog's name for it (default: the name, capitalised) |
+
+A plain string instead of an `Option` declares an optional text option with that help. Before `read` runs, the core
+refuses unknown option names, missing required options and values outside the choices, with one message naming
+each. Values reach `read` as the strings given. A `ValueError` from `read` (a malformed input, an option value the
+reader cannot use) is reported as the reader's refusal: exit 2 on the command line, an error report in Blender.
 
 **A reader:**
 - reads only the file it's given;
@@ -209,3 +251,10 @@ It makes 89 checks in all, covering every extension above.
 once at 24 fps and once at 30 / 1.001 fps. It checks each clip's first and last glTF times, its duration,
 intermediate keys and their values, all 61 keys of a 60 fps clip, and the rest channels. `tests/blender_rc.py`
 checks that the R&C walk cycle's two keys at 15 fps are 1/15 s apart.
+
+**The installed add-on.** `tests/blender_addon.py` builds the extension zip, installs it into a throwaway Blender
+profile and, in a second Blender, imports synthetic files through the installed *Game file* operator: every R&C
+reader with its game profile, and both Killzone 3 input forms (a loose core with the RTTI schema, an archive with its
+entry). Without a required option, with an unknown one or with a value outside the choices, the operator must refuse
+with a message naming the option and build nothing. It also checks the dialog's rows and the problems it lists, and
+that the CLI answers the same mistakes, and a malformed input, with exit 2 and no traceback.

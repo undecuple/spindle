@@ -4,14 +4,22 @@ Adapted from rc-blender (commit 7854bda) by the same author. Readers return the 
 """
 import struct
 
-from ...core.registry import Reader
+from ...core.registry import Option, Reader
 
 HD = ("rc1", "rc2", "rc3", "dlhd")
 LATER = ("tods", "qfb", "acit", "a4o", "ffa", "nexus")
 PROFILES = HD + LATER
 
-TEXTURE_DIR = ("folder for decoded DDS/PNG textures (default: a new temporary folder); not the input's folder, "
-               "inside it or above it")
+TEXTURE_DIR = Option("folder for decoded DDS/PNG textures (default: a new temporary folder); not the input's folder, "
+                     "inside it or above it", kind="folder", label="Texture folder")
+DEBUG_DAT = Option("tods: the level's DEBUG.DAT from your own copy, for source names (optional)", kind="file",
+                   label="Level DEBUG.DAT")
+GAME_DEBUG_DAT = Option("tods: BUILT/GAME/DEBUG.DAT from your own copy, for gameplay class names (optional)",
+                        kind="file", label="Game DEBUG.DAT")
+
+
+def _profile(allowed):
+    return Option("game profile: " + ", ".join(allowed), required=True, choices=allowed, label="Game")
 
 
 def _game(options, allowed):
@@ -72,31 +80,33 @@ def register_readers(registry):
         id="rc.level", title="rc", label="R&C level", extensions=(".psarc", ".ps3"), read=read_level,
         description="Terrain, Ties, Shrubs, materials and textures of one level, any of the ten profiles "
                     "(tods also Foliage, lightmaps and gameplay Moby placements)",
-        options={"game": "profile: " + ", ".join(PROFILES),
-                 "level": "HD profiles: level number (default: the lowest in the source)",
-                 "debug_dat": "tods: the level's DEBUG.DAT from your own copy, for source names (optional)",
-                 "game_debug_dat": "tods: BUILT/GAME/DEBUG.DAT from your own copy, for gameplay class names "
-                                   "(optional)",
+        options={"game": _profile(PROFILES),
+                 "level": Option("HD profiles: level number (default: the lowest in the source)"),
+                 "debug_dat": DEBUG_DAT,
+                 "game_debug_dat": GAME_DEBUG_DAT,
                  "texture_dir": TEXTURE_DIR}))
     registry.add(Reader(
         id="rc.actor", title="rc", label="R&C actor models (later games)", extensions=(".psarc",), read=read_actor,
         description="Skinned Moby models and skeletons from a later-game level cache (cinematic actors by default)",
-        options={"game": "profile: " + ", ".join(LATER),
-                 "actors": "cinematic (default: the actors the level's cinematics use) or all",
-                 "id": "one model: its uid (0x... for the asset-lookup profiles) or row index (tods, qfb)",
-                 "animations": "tods: on (default) or off: the Mobys' inline animations",
-                 "debug_dat": "tods: the level's DEBUG.DAT from your own copy, for source names (optional)",
+        options={"game": _profile(LATER),
+                 "actors": Option("cinematic (default: the actors the level's cinematics use) or all",
+                                  default="cinematic", choices=("cinematic", "all")),
+                 "id": Option("one model: its uid (0x... for the asset-lookup profiles) or row index (tods, qfb)"),
+                 "animations": Option("tods: on (default) or off: the Mobys' inline animations",
+                                      choices=("on", "off")),
+                 "debug_dat": DEBUG_DAT,
                  "texture_dir": TEXTURE_DIR}))
     registry.add(Reader(
         id="rc.hd_actor", title="rc", label="R&C HD Moby models", extensions=(".psarc", ".ps3"), read=read_hd_actor,
         description="Moby models and skeletons resident in an HD level's engine or in one of its Moby packs",
-        options={"game": "profile: " + ", ".join(HD),
-                 "level": "level number (default: the lowest in the source)",
-                 "pack": "engine (default), mobyloadN or gameplay_mission_classes[N]",
-                 "id": "one model by its id", "texture_dir": TEXTURE_DIR}))
+        options={"game": _profile(HD),
+                 "level": Option("level number (default: the lowest in the source)"),
+                 "pack": Option("engine (default), mobyloadN or gameplay_mission_classes[N]", default="engine"),
+                 "id": Option("one model by its id"), "texture_dir": TEXTURE_DIR}))
     registry.add(Reader(
         id="rc.collision", title="rc", label="R&C level collision (Tools of Destruction)",
         extensions=(".psarc", ".dat"), read=read_collision,
         description="Collision meshes and their placements from a Tools of Destruction level's collision.dat",
-        options={"game": "profile: tods",
-                 "game_debug_dat": "BUILT/GAME/DEBUG.DAT from your own copy, for kMaterialID names (optional)"}))
+        options={"game": _profile(("tods",)),
+                 "game_debug_dat": Option("BUILT/GAME/DEBUG.DAT from your own copy, for kMaterialID names "
+                                          "(optional)", kind="file", label="Game DEBUG.DAT")}))

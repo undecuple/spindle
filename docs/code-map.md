@@ -49,7 +49,10 @@ flowchart TD
 ```
 
 A `Reader` carries `id`, `title`, `label`, `extensions`, `read`, an optional `description`, and `options`: the
-string options it accepts, each with a one-line description, passed as `--option KEY=VALUE` on the command line.
+string options it accepts, each declared as an `Option` (help, required or not, default, choices, and whether the
+import dialog shows a list, a file or folder field, or text). They are passed as `--option KEY=VALUE` on the command
+line and set in the import dialog. Both go through `run_reader()`, which checks the options against the declaration
+before the reader runs and reports a reader's `ValueError` as its refusal.
 The example in [core.md](core.md#adding-a-reader-formatstitle) is the smallest complete reader.
 
 ## Two ways to run
@@ -74,8 +77,8 @@ flowchart LR
     HL --> C
 ```
 
-Headless exit codes: 0 done; 1 the build or export failed; 2 bad arguments, an unknown reader, a missing input, or
-a scene that fails validation.
+Headless exit codes: 0 done; 1 the build or export failed; 2 bad arguments, an unknown reader, a missing input,
+options that do not fit the reader, an input the reader refuses, or a scene that fails validation.
 
 ## The add-on shell
 
@@ -83,7 +86,7 @@ a scene that fails validation.
 |---|---|
 | [`spindle/__init__.py`](../spindle/__init__.py) | The add-on entry point: `bl_info`, and `register()`, which registers the UI and sidebar and loads every reader |
 | [`spindle/blender_manifest.toml`](../spindle/blender_manifest.toml) | The Blender extension manifest (id `spindle`, Blender 4.2 or later, GPL-3.0-or-later, file permissions) |
-| [`spindle/core/ui.py`](../spindle/core/ui.py) | Preferences (game folder, export folder) and three operators: `spindle.import_scene` (a neutral scene `.json`), `spindle.import_game` (a game file through a chosen reader), `spindle.export_godot` (glTF for Godot) |
+| [`spindle/core/ui.py`](../spindle/core/ui.py) | Preferences (game folder, export folder) and three operators: `spindle.import_scene` (a neutral scene `.json`), `spindle.import_game` (a game file through a chosen reader, with that reader's options in the dialog), `spindle.export_godot` (glTF for Godot) |
 | [`spindle/core/sidebar.py`](../spindle/core/sidebar.py) | *View3D › Sidebar › Spindle*: the scenes that have a camera, the armatures, and a button per bone collection. Operators `spindle.change_scene` and `spindle.select_controls` |
 
 ## The core: spindle/core/
@@ -93,7 +96,7 @@ Game-agnostic. Modules marked "no" run in plain Python, without Blender.
 | Module | What it does | Entry points | Needs Blender |
 |---|---|---|---|
 | [`schema.py`](../spindle/core/schema.py) | The neutral scene format ("spindle/scene", version 1): its documentation and validator | `validate(scene)`, `SchemaError` | no |
-| [`registry.py`](../spindle/core/registry.py) | Readers and how title packages register them | `Reader`, `registry`, `load_formats()`, `RegistryError` | no |
+| [`registry.py`](../spindle/core/registry.py) | Readers, their declared options, and how title packages register them; the option check the CLI and the import dialog share | `Reader`, `Option`, `registry`, `load_formats()`, `run_reader()`, `check_options()`, `RegistryError` | no |
 | [`build.py`](../spindle/core/build.py) | Builds a scene into one new collection: textures, materials (Principled BSDF), meshes, skins, armatures, animations (one action per clip, on NLA tracks), instanced objects; Y-up sources become Blender's Z-up | `build(scene, folder)` | yes |
 | [`export.py`](../spindle/core/export.py) | glTF export tuned for Godot 4.7; skips any option the running Blender lacks and reports it | `export_gltf(path, collection, instance_colors=...)` | yes |
 | [`cli.py`](../spindle/core/cli.py) | The headless commands `readers`, `scene` and `read`; `--record` lists what a build wrote, for the cache | `main(argv)` | yes |
@@ -146,6 +149,7 @@ flowchart LR
 | [`test_run.py`](../tests/test_run.py) | `tests/run.py` and the flake run the same suites, commands and validator pin |
 | [`blender_roundtrip.py`](../tests/blender_roundtrip.py) | The core round trip in Blender: build, export, check the GLB, re-import, install and remove the add-on |
 | [`blender_timing.py`](../tests/blender_timing.py) | Clips at several frame rates in one scene keep their source times, keys and durations in the GLB |
+| [`blender_addon.py`](../tests/blender_addon.py) | The installed extension zip: R&C and Killzone 3 imports through its *Game file* operator with and without their required options, the dialog's rows, and the CLI's exit 2 for bad options and malformed input |
 | [`blender_tools.py`](../tests/blender_tools.py), [`blender_combine.py`](../tests/blender_combine.py), [`blender_rc.py`](../tests/blender_rc.py) | The helpers (and the change report on real exports), the combiner, and the R&C readers through the core |
 | [`kz3_cli.sh`](../tests/kz3_cli.sh), [`check_kz3_glb.py`](../tests/check_kz3_glb.py) | The Killzone 3 reader through the headless CLI, and checks on what it exported |
 | [`gltf_validate.js`](../tests/gltf_validate.js), [`glb.py`](../tests/glb.py) | The validator over every exported file, and a small GLB reader for test assertions |

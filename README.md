@@ -85,7 +85,9 @@ python3 tools/build_extension.py --check                     # also installs it 
 Only Linux is tested so far. The zip holds pure Python, so the same file should install on Windows and macOS;
 reports are welcome. Spindle adds:
 
-- *File › Import › Spindle scene (.json)*, and *Game file (Spindle readers)*;
+- *File › Import › Spindle scene (.json)*, and *Game file (Spindle readers)*, whose side panel shows the chosen
+  reader's options (the R&C game profile, the Killzone 3 RTTI schema and archive entry, shared inputs, the texture
+  folder) and names any required one still missing ([docs/core.md](docs/core.md#importing-in-blender));
 - *File › Export › glTF for Godot (.glb)*;
 - preferences for your game folder and default export folder.
 
@@ -109,7 +111,11 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- read
 Exit codes:
 - `0`: done;
 - `1`: the build or export failed;
-- `2`: bad arguments, an unknown reader, missing input, or a scene that fails validation.
+- `2`: bad arguments, an unknown reader, missing input, reader options that are unknown, missing or outside their
+  choices, an input the reader refuses, or a scene that fails validation.
+
+Readers take their options as `--option KEY=VALUE` (for example `--option game=rc1`); the same names appear in the
+import dialog.
 
 ## Writing a reader
 
@@ -159,6 +165,7 @@ against its SHA-512 before use. Blender 4.2 or later runs; a version other than 
 
 `tests/run.sh` runs the unit tests, then three headless Blender suites:
 - the core round trip: builds a synthetic scene, exports it, checks the GLB, re-imports it, and installs and removes the add-on;
+- the installed add-on zip: imports through its *Game file* operator with each reader's options, and the CLI's exit 2 for bad options;
 - the shared tools;
 - the Ratchet & Clank readers on their synthetic fixtures.
 

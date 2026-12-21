@@ -5,19 +5,21 @@ player's own executable, and returns its placed static meshes, materials and tex
 """
 import os
 
-from ...core.registry import Reader
+from ...core.registry import Option, Reader
 from . import level as _level
 from .rttibin import FormatError, Schema, decode
 from .sources import ArchiveSource, FileSource
 
 OPTIONS = {
-    "rtti": "RTTI schema JSON dumped from your own executable (or set SPINDLE_KZ3_RTTI). Required.",
-    "entry": "with a .psarc input: the level core's path inside the archive. Required for archives.",
-    "shared": "cores that hold externally referenced objects (textures, meshes): archive paths for a .psarc input, "
-              "file paths otherwise; separated by ';'",
-    "textures": "folder for the decoded textures (DDS); must be outside the input's folder. Without it, materials "
-                "keep their sampler list but get no images",
-    "occluders": "1 to keep depth-only (occluder) primitives; default 0",
+    "rtti": Option("RTTI schema JSON dumped from your own executable (or set SPINDLE_KZ3_RTTI). Required.",
+                   required=True, env="SPINDLE_KZ3_RTTI", kind="file", label="RTTI schema"),
+    "entry": Option("with a .psarc input: the level core's path inside the archive. Required for archives.",
+                    required_for=(".psarc",), label="Archive entry"),
+    "shared": Option("cores that hold externally referenced objects (textures, meshes): archive paths for a .psarc "
+                     "input, file paths otherwise; separated by ';'", label="Shared cores"),
+    "textures": Option("folder for the decoded textures (DDS); must be outside the input's folder. Without it, "
+                       "materials keep their sampler list but get no images", kind="folder", label="Texture folder"),
+    "occluders": Option("1 to keep depth-only (occluder) primitives; default 0", default="0", choices=("0", "1")),
 }
 
 

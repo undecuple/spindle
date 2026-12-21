@@ -27,6 +27,12 @@ and what they come from are listed in [CREDITS.md](../CREDITS.md); the compariso
 `game` is one of the ten profiles: `rc1`, `rc2`, `rc3`, `dlhd` (the HD collection layout) and `tods`, `qfb`, `acit`,
 `a4o`, `ffa`, `nexus` (the later IGHW layout). Options arrive as strings, as from `--option KEY=VALUE`.
 
+Each reader declares these options, so a missing or unknown `game` (or one the reader does not take, such as `tods`
+for `rc.hd_actor`), an unknown option name, or an `actors` or `animations` value outside its choices is refused
+before reading, with exit 2 on the command line. In Blender, *File › Import › Game file* shows the selected reader's
+options in its side panel: *Game* as a list of that reader's profiles, the texture folder and `DEBUG.DAT` files as
+path fields, the rest as text.
+
 **Texture folder.** Decoded textures go to `texture_dir`, or to a new temporary folder when it is not given; they are
 never packed and never written into the player's folder. A `texture_dir` that is the input's folder, inside it or one
 of its ancestors is refused (ValueError). For an extracted HD `levelN` folder the guarded folder is the one holding
@@ -37,7 +43,8 @@ file that already exists with other bytes (another copy of the same level) is a 
 **Malformed input.** A read past the end of a source (`struct.error`), an index outside a table (`IndexError`) or a
 missing lookup (`KeyError`) is reported as a ValueError naming the error, and a missing IGHW section a reader needs is a
 ValueError naming the section. In `rc.actor` and `rc.hd_actor` the same errors in one model skip that model and record
-the reason as `actor.<name>.skipped` (prefixed `unreadable:` for the first three); the other models still read.
+the reason as `actor.<name>.skipped` (prefixed `unreadable:` for the first three); the other models still read. The
+CLI reports a reader's ValueError in one line and exits with 2.
 
 ```sh
 blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \

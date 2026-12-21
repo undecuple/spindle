@@ -131,6 +131,81 @@ class RegistryTest(unittest.TestCase):
                 for name in [m for m in sys.modules if m.startswith("fakeformats")]:
                     del sys.modules[name]
 
+    def test_plain_help_text_is_an_optional_option(self):
+        reader = self.reader(options={"level": "level number"})
+        self.assertEqual(reader.options["level"], registry.Option(help="level number"))
+        self.assertEqual(registry.check_options(reader, "a.lvl", {}), {})
+
+    def test_option_declarations_are_checked(self):
+        bad = [{"Level": registry.Option()}, {"level": registry.Option(kind="path")},
+               {"game": registry.Option(choices=("RC1",))}, {"game": registry.Option(choices=["rc1"])},
+               {"game": registry.Option(choices=("rc1",), default="rc2")}, {"level": 3}]
+        for options in bad:
+            with self.subTest(options=options), self.assertRaises(registry.RegistryError):
+                registry.Registry().add(self.reader(options=options))
+
+    def test_check_options(self):
+        reader = self.reader(options={
+            "game": registry.Option("profile", required=True, choices=("rc1", "tods")),
+            "entry": registry.Option("archive entry", required_for=(".PAK",)),
+            "rtti": registry.Option("schema", required=True, env="DEMO_RTTI", kind="file"),
+            "level": registry.Option("level number")})
+        env = {}
+        good = {"game": "RC1", "rtti": "r.json"}
+        self.assertEqual(registry.check_options(reader, "a.lvl", good, env), good)
+        self.assertEqual(registry.option_problems(reader, "a.lvl", {"game": "tods"}, {"DEMO_RTTI": "r"}), [])
+        cases = [
+            ({"rtti": "r.json"}, "a.lvl", ["needs option game: one of rc1, tods"]),
+            ({"game": "", "rtti": "r.json"}, "a.lvl", ["needs option game"]),
+            ({"game": "rc9", "rtti": "r.json"}, "a.lvl", ["option game must be one of rc1, tods (got 'rc9')"]),
+            ({"game": "rc1"}, "a.lvl", ["needs option rtti: schema"]),
+            ({"game": "rc1", "rtti": "r"}, "x/a.pak", ["needs option entry (for .PAK inputs)"]),
+            ({"game": "rc1", "rtti": "r", "levle": "2"}, "a.lvl", ["unknown option 'levle'"]),
+            ({"game": "rc1", "rtti": "r", "level": 2}, "a.lvl", ["option level must be a string"]),
+            ({}, "a.pak", ["needs option game", "needs option entry", "needs option rtti"]),
+        ]
+        for options, path, expect in cases:
+            with self.subTest(options=options, path=path):
+                problems = registry.option_problems(reader, path, options, env)
+                self.assertEqual(len(problems), len(expect), problems)
+                for problem, words in zip(sorted(problems), sorted(expect)):
+                    self.assertIn(words, problem)
+                with self.assertRaises(registry.OptionError) as caught:
+                    registry.check_options(reader, path, options, env)
+                self.assertTrue(str(caught.exception).startswith("demo.level: "))
+
+    def test_run_reader(self):
+        seen = []
+
+        def read(path, options):
+            seen.append(options)
+            if options.get("level") == "bad":
+                raise ValueError("Truncated header")
+            if options.get("level") == "bug":
+                raise KeyError("not a refusal")
+            return {"schema": "spindle/scene", "version": 1}
+        reader = self.reader(read=read, options={"level": registry.Option("level")})
+        self.assertEqual(registry.run_reader(reader, "a.lvl", {"level": "1"})["version"], 1)
+        with self.assertRaises(registry.OptionError):
+            registry.run_reader(reader, "a.lvl", {"lvl": "1"})
+        self.assertEqual(len(seen), 1, "the reader does not run when its options are wrong")
+        with self.assertRaisesRegex(registry.ReaderError, "^demo.level: Truncated header$"):
+            registry.run_reader(reader, "a.lvl", {"level": "bad"})
+        with self.assertRaises(KeyError):  # anything else is a bug, not a refusal: it keeps its traceback
+            registry.run_reader(reader, "a.lvl", {"level": "bug"})
+
+    def test_real_readers_declare_their_required_options(self):
+        reg = registry.Registry()
+        registry.load_formats("spindle.formats", reg)
+        for reader in reg.all():
+            with self.subTest(reader=reader.id):
+                self.assertTrue(all(isinstance(o, registry.Option) for o in reader.options.values()))
+                if reader.title == "rc":
+                    self.assertTrue(reader.options["game"].required and reader.options["game"].choices)
+        kz3 = reg.get("kz3.level").options
+        self.assertTrue(kz3["rtti"].required and kz3["rtti"].env == "SPINDLE_KZ3_RTTI")
+        self.assertTrue(kz3["entry"].needed("x/data.PSARC") and not kz3["entry"].needed("x/level.core"))
+
     def test_real_formats_folder_loads(self):
         # Loading the real formats/ folder must succeed; each reader belongs to a loaded title package.
         reg = registry.Registry()
