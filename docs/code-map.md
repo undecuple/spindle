@@ -108,7 +108,7 @@ Game-agnostic. Modules marked "no" run in plain Python, without Blender.
 | [`cache.py`](../spindle/core/cache.py) | The conversion cache: keys jobs by the reader's declared source identity and input files (missing companions included), options and tool version, keeps copies of their outputs, checks every copy's hash and replaces only files it wrote itself | `Cache(folder)`, `Cache.key(job)` | no |
 | [`placement.py`](../spindle/core/placement.py) | Patches 4x4 float placement records in place, for writing edits back without touching other fields | `patch_position`, `patch_basis`, `source_matrix`, `basis_editor` | only `basis_editor` |
 | [`winding.py`](../spindle/core/winding.py) | Opt-in face-winding repair for formats whose winding is unreliable | `orient()`, `edge_conflicts()` | no |
-| [`rig.py`](../spindle/core/rig.py) | Puts named bone subtrees (for example Jaw, Head) into bone collections | `organize_controls(armature, groups)` | yes |
+| [`rig.py`](../spindle/core/rig.py) | Puts named bone subtrees (for example Jaw, Head) into bone collections; sets and reads Pose Mode bone selection on Blender 4 and 5 | `organize_controls(armature, groups)`, `select_pose_bone`, `pose_bone_selected` | yes |
 
 The helpers (`readback`, `combine`, `compare`, `batch`, `cache`, `placement`, `winding`, `rig`, `sidebar`) are described in
 [tools.md](tools.md).
@@ -148,6 +148,7 @@ flowchart LR
 | [`test_cache.py`](../tests/test_cache.py), [`blender_cache.py`](../tests/blender_cache.py) | The conversion cache: with a stand-in for Blender, then with real builds |
 | [`test_kz3.py`](../tests/test_kz3.py), `test_rc_*.py` | Each reader on synthetic files, without Blender |
 | [`test_credits.py`](../tests/test_credits.py) | CREDITS.md agrees with every file's own licence header |
+| [`test_rig.py`](../tests/test_rig.py) | The Pose Mode selection helpers against stand-ins for Blender 4's and 5's bone API, without Blender |
 | [`test_run.py`](../tests/test_run.py) | `tests/run.py` and the flake run the same suites, commands and validator pin |
 | [`blender_roundtrip.py`](../tests/blender_roundtrip.py) | The core round trip in Blender: build, export, check the GLB, re-import, install and remove the add-on |
 | [`blender_timing.py`](../tests/blender_timing.py) | Clips at several frame rates in one scene keep their source times, keys and durations in the GLB |
