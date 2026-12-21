@@ -127,8 +127,7 @@ def hd_actors(path, options):
         "rc_skin_weights": ("byte / 255 as stored, not renormalised (skin normalize false); the job's w0 = 0 -> 255 "
                             "fix-up is not applied "
                             "(vertices it would change: each mesh's w0_zero_vertices property; "
-                            "mesh.<name>.w0_zero_vertices on the root for a mesh with no faces)"),
-        "rc_texture_dir": str(folder.path)}}
+                            "mesh.<name>.w0_zero_vertices on the root for a mesh with no faces)")}}
     scene["objects"].append(root)
     prefix = "" if key == "engine" else re.sub(r"[^A-Za-z0-9]+", "_", key).strip("_") + "_"
     materials = Materials(scene, root, folder, engine, vram, game, prefix)

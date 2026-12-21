@@ -7,6 +7,7 @@ Uses only the synthetic fixtures of tests/test_rc_*.py. Fails (exit 1) on the fi
 """
 import os
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -132,6 +133,48 @@ check(a.data.get("degenerate", "").startswith("0 0 1 "), "Tie mesh keeps its deg
 check(materials["Texture_0000_Tie_5a"].get("extras", {}).get("draw_kind") == "Tie", "material properties as extras")
 tie_mesh = next(m for m in doc["meshes"] if m["name"] == "Tie_0018")
 check(tie_mesh.get("extras", {}).get("source", "").startswith("blob=engine"), "mesh properties as extras")
+
+# Default texture folders: two clean conversions of the same level, each from its own temporary root (so each
+# decodes into its own new temporary texture folder), give byte-identical GLBs, and no path reaches the glTF.
+def strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings(item)
+
+
+for label, convert in (
+        ("rc1_level", lambda src: rc.read_level(test_rc_hd_level.write_level(
+            src, test_rc_hd_level.engine_blob(), test_rc_hd_level.vram_blob()), {"game": "rc1"})),
+        ("qfb_level", lambda src: rc.read_level(fx.psarc(
+            os.path.join(src, "prologue", "level_cached.psarc"),
+            [("lv/main.dat", test_rc_later_level.qfb_main()), ("lv/vertices.dat", test_rc_later_level.qfb_vertices()),
+             ("lv/textures.dat", test_rc_later_level.textures_dat())]), {"game": "qfb"}))):
+    blobs, roots = [], []
+    for n in "ab":
+        root = os.path.join(out, "default-textures", f"{label}_{n}")
+        roots.append(root)
+        os.makedirs(os.path.join(root, "tmp"))
+        os.makedirs(os.path.join(root, "src", "prologue"))
+        tempfile.tempdir = os.path.join(root, "tmp")
+        try:
+            scene = convert(os.path.join(root, "src"))
+        finally:
+            tempfile.tempdir = None
+        check(all(t["path"].startswith(os.path.join(root, "tmp", "ps3bt-rc-textures-")) for t in scene["textures"]),
+              f"{label} {n}: textures in a new temporary folder")
+        run(f"{label}_default_{n}", scene)
+        with open(os.path.join(out, f"{label}_default_{n}.glb"), "rb") as stream:
+            blobs.append(stream.read())
+    doc = glb.read(os.path.join(out, f"{label}_default_a.glb"))
+    found = [s for s in strings(doc) if os.path.isabs(s) or "ps3bt-rc-textures" in s or any(r in s for r in roots)]
+    check(not found, f"{label}: no local path in the glTF ({found})")
+    check(blobs[0] == blobs[1], f"{label}: two default-folder conversions give byte-identical GLBs")
 
 # Later level (qfb): yards, Y-up, PNG textures.
 folder = os.path.join(source("qfb"), "prologue")

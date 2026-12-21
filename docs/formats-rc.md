@@ -39,6 +39,9 @@ of its ancestors is refused (ValueError). For an extracted HD `levelN` folder th
 the `levelN` folders, so a sibling of the level is refused too. Every file name starts with a source tag,
 `<game>_level<NN>_` (HD) or `<game>_<level folder name>_` (later profiles), so several levels can share one folder; a
 file that already exists with other bytes (another copy of the same level) is a ValueError, never overwritten.
+The folder's path is not written into the scene's properties, so it never reaches the glTF extras: two conversions of
+the same source give the same GLB whichever texture folder they used (the GLB embeds the images). In Blender each
+image keeps its own file path, and the CLI's `--record FILE` lists the texture files a build used.
 
 **Malformed input.** A read past the end of a source (`struct.error`), an index outside a table (`IndexError`) or a
 missing lookup (`KeyError`) is reported as a ValueError naming the error, and a missing IGHW section a reader needs is a
@@ -352,7 +355,6 @@ level; every placed object is its child), because the schema's textures have no 
 | root | `rc_reader`, `rc_game`, `rc_level` | reader id, profile, level number |
 | root | `engine_sha256` | SHA-256 of the engine blob read (for write-back checks) |
 | root | `rc_uv_convention`, `rc_winding`, `rc_vertex_colors` | the conventions below, as text |
-| root | `rc_texture_dir` | where decoded textures went |
 | root | `rc_count_<group>` | objects per group (`tie`, `shrub`, `terrain`, `terrain_N`) |
 | mesh | `source` | blob, record, vertex/UV/colour/index/batch offsets, stride, first, count: write-back provenance |
 | mesh | `degenerate` | `a b c material b<batch>@<index position>;...` for triangles with a repeated vertex |
@@ -558,7 +560,12 @@ writer. No binary blob is copied from anywhere.
   `color_scale` 2.0 in the mesh extras, the actor armatures, bone parents and vertex groups, and the rigid HD model.
   It checks that the repeated Tie triangle survives (3 faces, with `spindle_exact_split` recorded). The Blender preview keeps texels at the
   alpha reference, as the game and the export do (checked, not a note). Raw skin weights are checked kept in Blender (HD actor vertex
-  1: 100/255) and flagged raw in the mesh extras.
+  1: 100/255) and flagged raw in the mesh extras. Two conversions of the rc1 and the qfb level, each from its own
+  temporary root with the default texture folder, give byte-identical GLBs with no path in their JSON.
+- `test_rc_paths.py`: the four texture-writing readers (`rc.level` rc1 and qfb, `rc.hd_actor`, `rc.actor`), each read
+  twice from separate temporary roots with the default texture folder: apart from each texture's own path the two
+  scenes are identical, and no value is an absolute path or names a texture folder (a given `texture_dir` included).
+  Must-fail control: a path planted in a mesh property is found, and a changed scene compares unequal.
 
 ```sh
 python3 -I -W error::ResourceWarning -m unittest discover -s tests   # pure Python, no Blender

@@ -202,8 +202,7 @@ def later_actors(path, options):
         "rc_reader": "rc.actor", "rc_game": game, "meters_per_unit": level.units, "source_axes": "Y up",
         "rc_uv_convention": "v flipped: schema v = 1 - source v", "rc_winding": "source order, not re-wound",
         "rc_skin_weights": "byte / 255 as stored, not renormalised (skin normalize false)",
-        "rc_animations": "inline Moby animations, pose values in each bone's rest frame" if animations else "not read",
-        "rc_texture_dir": str(folder.path)}}
+        "rc_animations": "inline Moby animations, pose values in each bone's rest frame" if animations else "not read"}}
     scene["objects"].append(root)
     materials = LaterMaterials(scene, root, folder, level)
     built = 0
