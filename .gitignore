@@ -4,3 +4,4 @@ local/
 *.glb
 *.gltf
 *.bin
+dist/
