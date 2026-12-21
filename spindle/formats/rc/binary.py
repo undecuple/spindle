@@ -76,16 +76,21 @@ class Archive:
                 data = f.read(stored)
                 if len(data) != stored:
                     raise ValueError("Short archive read")
-                if stored != want and self.codec == b"zlib":
-                    dec = zlib.decompressobj()
-                    data = dec.decompress(data, want + 1)
-                    if not dec.eof:
-                        raise ValueError("Incomplete PSARC zlib block")
-                elif stored != want:
-                    decoder = lzma.LZMADecompressor(lzma.FORMAT_ALONE, memlimit=64 << 20)
-                    data = decoder.decompress(data, max_length=want + 1)
-                    if not decoder.eof:
-                        raise ValueError("Incomplete LZMA stream")
+                try:
+                    if stored != want and self.codec == b"zlib":
+                        dec = zlib.decompressobj()
+                        data = dec.decompress(data, want + 1)
+                        if not dec.eof:
+                            raise ValueError("Incomplete PSARC zlib block")
+                    elif stored != want:
+                        decoder = lzma.LZMADecompressor(lzma.FORMAT_ALONE, memlimit=64 << 20)
+                        data = decoder.decompress(data, max_length=want + 1)
+                        if not decoder.eof:
+                            raise ValueError("Incomplete LZMA stream")
+                except (zlib.error, lzma.LZMAError) as error:
+                    # A damaged block is malformed input like a short one: a ValueError, which the readers report
+                    # and the CLI answers with exit 2, not a codec error that escapes as a traceback.
+                    raise ValueError(f"Corrupt PSARC {self.codec.decode()} block {block}: {error}") from None
                 if len(data) != want:
                     raise ValueError("Bad archive block size")
                 result.extend(data[max(0, start - pos):stop - pos])
