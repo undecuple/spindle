@@ -80,12 +80,43 @@ The full format is in the docstring of `schema.py`. The main points:
   - A skinned mesh object names its armature object in `"armature"`, and it's parented to that armature unless it has its own parent.
   - Bone matrices are 4x4 rest matrices in armature space.
   - Animation tracks hold pose values in each bone's own rest frame, which is what Blender and glTF store, so they need no axis change.
-- **Animations.** Each animation becomes its own action on an NLA track, and the exporter writes it as one glTF animation.
+- **Animations.** Each animation becomes its own action on an NLA track, and the exporter writes it as one glTF animation. Its keys keep their source times in seconds, whatever the clips' rates: see [Clip timing](#clip-timing).
 - **Materials.**
   - Each material is a Principled BSDF with an optional base-colour texture and normal texture.
   - `alpha_mode` `CLIP` becomes a Greater Than node, which the exporter writes as `alphaMode: MASK` with the cutoff.
   - `double_sided` turns back-face culling off.
 - **Properties.** An object's `properties` become custom properties, then glTF `extras`, which Godot keeps as node metadata.
+
+## Clip timing
+
+**Time base: seconds, from each clip's own rate.** A clip's `frames` count at its own `fps` (default 30), and one
+scene may mix rates. A key at source frame `f` is exported at `f / fps` seconds:
+- a clip of frames 0 to 30 at 30 fps, 0 to 60 at 60 fps or 0 to 15 at 15 fps lasts one second in the glTF and in
+  Godot;
+- a clip starting after frame 0 keeps that offset (frames 5 to 30 at 25 fps run from 0.2 s to 1.2 s).
+
+**In Blender** each key goes through seconds onto the clock of the scene the build runs in, `fps / fps_base` (24 fps
+in a factory scene, 29.97 for 30 / 1.001), so every clip plays at its source speed in the timeline. A key can fall
+between two Blender frames. The source rate stays on the action as `spindle_fps`. Changing the scene's frame rate
+after the build retimes the clips, as it does any Blender animation.
+
+**Keys are linear,** and the exporter writes them unsampled. Each glTF key is a source key at its exact time, with
+`LINEAR` interpolation, and nothing is resampled at Blender's rate. Details:
+- Bones a clip doesn't key get rest keys at the clip's first and last key, so every glTF animation poses the whole
+  skeleton, as a sampled export did.
+- A channel with only one key, or one the exporter has to bake (a constraint, mixed interpolation), is still sampled,
+  at whole Blender frames.
+- Motion that comes only from constraints or drivers, with no keys of its own, isn't exported unsampled. For a rig
+  edited that way, pass `export_force_sampling=True`. That samples every clip at whole Blender frames, so keys
+  between frames move to the frame grid.
+
+**In the glTF** each animation carries its source rate in `extras.spindle_fps`. Godot's importer resamples every
+track at the scene's import option Animation > FPS (default 30). The length comes out right at any setting. To keep
+every key, import at a rate that is a multiple of each clip's `spindle_fps`: 60 covers clips at 15, 30 and 60 fps.
+
+**fps_base.** Blender's glTF exporter turns frames into seconds with `fps * fps_base`, not Blender's own
+`fps / fps_base`. `export_gltf()` sets the reciprocal `fps_base` for the export and restores it afterwards, so glTF
+times follow Blender's clock. This changes nothing at `fps_base` 1.
 
 ## Extensions for real formats
 
@@ -121,7 +152,8 @@ Ports leave cameras out. Cinematic tools turn them on.
 - **GLB, Y-up:** glTF and Godot are both Y-up, and one file is simplest.
 - **No tangents:** Godot generates them on import.
 - **Armature modifiers not applied,** so skins stay skins.
-- **Animation mode ACTIONS, sampled:** each animation exports as its own glTF animation.
+- **Animation mode ACTIONS, not sampled:** each animation exports as its own glTF animation, with its keys at their
+  exact times (see [Clip timing](#clip-timing)).
 - **Active colour attribute as COLOR_0:** vertex colours come through.
 - **Extras on:** custom properties become node metadata in Godot.
 - **No cameras or lights:** a port adds its own.
@@ -172,3 +204,8 @@ allows it, because a skinned mesh ignores its parent's transform.
 - registers and unregisters the add-on.
 
 It makes 89 checks in all, covering every extension above.
+
+**Clip timing.** `tests/blender_timing.py` builds clips at 30, 60, 15 and 25 fps and a camera clip in one scene,
+once at 24 fps and once at 30 / 1.001 fps. It checks each clip's first and last glTF times, its duration,
+intermediate keys and their values, all 61 keys of a 60 fps clip, and the rest channels. `tests/blender_rc.py`
+checks that the R&C walk cycle's two keys at 15 fps are 1/15 s apart.

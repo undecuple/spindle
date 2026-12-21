@@ -188,6 +188,12 @@ check(actions == ["Actor_0_walk_cycle", "Actor_0_wrap"], f"tods clips become act
 names = sorted(a.get("name") for a in doc.get("animations", []))
 check(names == ["Actor_0_walk_cycle", "Actor_0_wrap"], f"tods clips export as glTF animations ({names})")
 check(bpy.data.actions["Actor_0_walk_cycle"]["spindle_fps"] == 15.0, "pair-frame clip at half the rate")
+# Its two keys, one source frame apart at 15 fps, are 1/15 s apart in the GLB whatever Blender's scene rate.
+_, binary = glb.load(os.path.join(out, "tods_actor.glb"))
+walk = next(a for a in doc["animations"] if a["name"] == "Actor_0_walk_cycle")
+times = [[t[0] for t in glb.accessor(doc, binary, s["input"])] for s in walk["samplers"]]
+spans = sorted({(round(t[0], 6), round(t[-1], 6)) for t in times})
+check(spans == [(0.0, round(1 / 15, 6))], f"tods walk cycle keys 0 and 1/15 s apart ({spans})")
 
 fx.psarc(path, [("l/main.dat", test_rc_tods.tods_main(extra=test_rc_tods.level_sections())),
                 ("l/vertices.dat", test_rc_tods.level_vertices()),

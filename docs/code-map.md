@@ -145,6 +145,7 @@ flowchart LR
 | [`test_credits.py`](../tests/test_credits.py) | CREDITS.md agrees with every file's own licence header |
 | [`test_run.py`](../tests/test_run.py) | `tests/run.py` and the flake run the same suites, commands and validator pin |
 | [`blender_roundtrip.py`](../tests/blender_roundtrip.py) | The core round trip in Blender: build, export, check the GLB, re-import, install and remove the add-on |
+| [`blender_timing.py`](../tests/blender_timing.py) | Clips at several frame rates in one scene keep their source times, keys and durations in the GLB |
 | [`blender_tools.py`](../tests/blender_tools.py), [`blender_combine.py`](../tests/blender_combine.py), [`blender_rc.py`](../tests/blender_rc.py) | The helpers (and the change report on real exports), the combiner, and the R&C readers through the core |
 | [`kz3_cli.sh`](../tests/kz3_cli.sh), [`check_kz3_glb.py`](../tests/check_kz3_glb.py) | The Killzone 3 reader through the headless CLI, and checks on what it exported |
 | [`gltf_validate.js`](../tests/gltf_validate.js), [`glb.py`](../tests/glb.py) | The validator over every exported file, and a small GLB reader for test assertions |
@@ -168,5 +169,5 @@ the flake.
   with synthetic fixtures and tests modelled on `tests/test_kz3.py` and `tests/kz3_fixture.py`.
 - **Changing the scene format:** [`schema.py`](../spindle/core/schema.py) and [`build.py`](../spindle/core/build.py),
   as an optional field with a default and a test.
-- **Changing the export:** [`export.py`](../spindle/core/export.py), checked by `tests/blender_roundtrip.py` and the
-  validator.
+- **Changing the export:** [`export.py`](../spindle/core/export.py), checked by `tests/blender_roundtrip.py`,
+  `tests/blender_timing.py` and the validator.

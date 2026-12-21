@@ -40,7 +40,8 @@ Optional keys may be left out. Rules:
   down. Texture paths are relative to the scene file unless absolute.
 - Bone matrices are row-major 4x4 rest matrices in the armature's space (source axes); "length" defaults to 0.1.
 - Animation tracks hold pose values in each bone's own rest frame (what Blender's pose bones and glTF store),
-  so they need no axis conversion. Frames are in animation frames at "fps".
+  so they need no axis conversion. Frames are in animation frames at "fps": a key at frame f is at f / fps seconds,
+  in Blender and in the glTF. Values between keys are interpolated linearly.
 - An object has at most one of "mesh" and "skeleton". An object with "skeleton" becomes an armature. A skinned
   mesh object names its armature object in "armature". Objects sharing a mesh index share one mesh datablock,
   so the glTF exporter writes the mesh once and instances it.

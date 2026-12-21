@@ -24,7 +24,7 @@ GODOT_DEFAULTS = {
     "export_animations": True,
     "export_animation_mode": "ACTIONS",
     "export_nla_strips": True,
-    "export_force_sampling": True,
+    "export_force_sampling": False,   # keys at their exact times: clips keep their own rates (docs/core.md)
     "export_morph": True,
     "use_active_collection": False,
     "use_selection": False,
@@ -92,9 +92,16 @@ def export_gltf(path, collection=None, instance_colors="sidecar", **overrides):
     passed = {k: v for k, v in settings.items() if k in known}
     objects = list(collection.all_objects) if collection is not None else list(bpy.context.scene.objects)
     saved = _swap_instance_colours(objects, path, instance_colors)
+    # Blender's clock is fps / fps_base, but the glTF exporter turns frames into seconds with fps * fps_base. Give
+    # it the reciprocal base for the export, so a key's glTF time is its time on Blender's clock (no change at
+    # fps_base 1). tests/blender_timing.py checks this at 30 / 1.001 fps.
+    render = bpy.context.scene.render
+    fps_base = render.fps_base
     try:
+        render.fps_base = 1.0 / fps_base
         result = bpy.ops.export_scene.gltf(filepath=path, **passed)
     finally:
+        render.fps_base = fps_base
         for obj in objects:
             if obj.name in saved:
                 obj[INSTANCE_COLOURS] = saved[obj.name]
