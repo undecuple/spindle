@@ -12,6 +12,7 @@ placement lives in) comes from the readers.
 | `rig.py` | `organize_controls(armature, groups)` puts named bone subtrees into bone collections (for example Jaw, then Head) | yes |
 | `sidebar.py` | The *View3D › Sidebar › Spindle* panel, with `spindle.change_scene` and `spindle.select_controls` | yes |
 | `batch.py` | Runs many reads or scene builds, one fresh Blender process each, with a read-back of each saved `.blend` | no (it starts Blender) |
+| `cache.py` | The batch runner's conversion cache: a job whose inputs, options and tool version are unchanged is not converted again | no |
 | `combine.py` | Combines finished OBJ, GLB and glTF exports into one new `.blend`, a collection per source, textures packed | yes |
 | `compare.py` | Reports what changed between two conversion outputs of the same assets: added and removed assets, and per changed asset its meshes, materials, textures, skins and skeletons, animations and nodes | no |
 
@@ -100,7 +101,7 @@ the function returns False and changes nothing.
 ## Batch runs
 
 ```sh
-python3 spindle/core/batch.py jobs.json [--blender PATH] [--skip-existing]
+python3 spindle/core/batch.py jobs.json [--blender PATH] [--skip-existing] [--cache DIR | --no-cache] [--rebuild]
 ```
 
 `jobs.json` is a list of `{"reader": id or null, "input", "output", "blend"?, "options"?}`.
@@ -157,10 +158,71 @@ summary: 0 added, 0 removed, 1 changed, 12 unchanged
 
 **Exit codes:** 0 nothing differs, or `--exit-zero`; 1 something differs; 2 bad arguments or a missing folder.
 
+## The conversion cache
+
+Batch runs keep a cache of what they converted, so a rerun converts only what changed. It is on by default, in
+the user's cache folder (`$XDG_CACHE_HOME/spindle/conversions`, `~/Library/Caches/spindle/conversions` or
+`%LOCALAPPDATA%\spindle\conversions`); `--cache DIR` chooses another folder.
+
+**The key.** Each job gets a SHA-256 key over:
+- **the tool version:** Spindle's version, a hash of the sources that run the job (`spindle/core/` plus the
+  reader's own title package, so a change in one title's reader leaves the other titles' entries alone) and the
+  Blender version and build hash;
+- **what the job does:** the reader id (or a scene build), its options, and the output's and `.blend`'s file names
+  (an export names its sidecar inside the glTF). With a `.blend`, also the input's absolute path, since a `.blend`
+  records absolute texture paths;
+- **the content of every input:**
+  - the input file and its companions, the files in its folder with the same stem (`LEVEL.corestream` beside
+    `LEVEL.core`), or every file under an input folder;
+  - every option value that names an existing file, with its companions (a `;` list is split);
+  - for a scene build, the scene's texture files;
+- **every `SPINDLE_*` environment variable**, and the content of any file one names.
+
+A file the reader opens that none of these name is outside the key. Such a reader should take it as an option.
+
+**What an entry holds.** Copies of the job's outputs, each with its SHA-256:
+- the `.glb`, its instance-colour sidecar and the `.blend`;
+- for a reader job, the texture files the reader wrote (outside the input's folder). `cli.py --record FILE`
+  lists them for the runner.
+
+**A hit** puts any missing or different output back from the entry, or does nothing when everything is already in
+place. The read-back step is not repeated: the entry was checked when it was made.
+
+**Damaged entries.** Every copy is checked against its hash before use. An entry with an unreadable `entry.json`,
+or a copy that is missing or doesn't match, is removed and the job is converted again.
+
+**Safe replacement.** `outputs.json` in the cache folder records every file the cache put in place, and its hash.
+- When a job's inputs change, the files the cache wrote for it are removed and the job is converted again.
+- Only files the cache wrote, and unchanged since, are ever replaced or removed.
+- Any other file where an output goes stops the run, as without the cache. `--skip-existing` skips that job
+  instead.
+
+**Switches:**
+- `--rebuild` converts every job again and refreshes its entry;
+- `--no-cache` runs as before, without the cache.
+
+The run ends with one line of statistics:
+
+```text
+cache: 3 jobs: 2 hits (1 up to date, 1 restored), 1 misses, 0 damaged entries redone, 1 stored
+```
+
+The cache folder may be deleted at any time. Run one batch per cache folder at a time.
+
 ## Tests
 
 `tests/test_tools.py` covers winding, placement and the batch runner in plain Python. `tests/test_compare.py`
 covers the change report on synthetic glTF, `.gltf`, scene, DDS, PNG and sidecar files it writes itself.
+`tests/test_cache.py` covers the conversion cache with a stand-in for Blender:
+- a second run converts nothing;
+- a changed input, companion, option file or `SPINDLE_*` variable converts only the jobs it feeds;
+- a changed option or tool version invalidates;
+- damaged entries are found and redone;
+- deleted outputs and textures come back;
+- files the cache didn't write are never replaced.
+
+`tests/blender_cache.py` runs the same cycle with real builds: convert, up to date, restore a deleted `.glb`,
+convert again after a texture change.
 
 `tests/blender_tools.py` builds the synthetic fixture and checks:
 - read-back problems are found: a bad material index, a NaN vertex, a stray vertex group;
@@ -170,4 +232,4 @@ covers the change report on synthetic glTF, `.gltf`, scene, DDS, PNG and sidecar
 - the change report on real exports: two exports of the same scene match, and a material edit is reported as
   that material's roughness and nothing else.
 
-Both run from `tests/run.sh` and `nix flake check ./nix`.
+All run from `tests/run.sh` and `nix flake check ./nix`.

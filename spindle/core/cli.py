@@ -8,7 +8,8 @@ Commands:
     read   READER_ID INPUT OUT.glb [--blend OUT.blend] [--option KEY=VALUE ...]
                                                   run a reader on the player's file, build and export
 Export options for scene and read: --cameras (include cameras, for cinematic tools; ports leave them out) and
---instance-colors sidecar|inline (where per-instance vertex colours go; default sidecar).
+--instance-colors sidecar|inline (where per-instance vertex colours go; default sidecar). --record FILE writes a
+JSON list of what the build wrote and the texture files it used, for the batch runner's conversion cache.
 
 Exit codes: 0 done, 1 build or export failed, 2 bad arguments, input or scene. Blender's own --python-exit-code 1
 turns an unexpected Python error into 1 as well.
@@ -31,13 +32,26 @@ def empty_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 
-def finish(scene, folder, out, blend, cameras=False, instance_colors="sidecar"):
+def write_record(path, scene, folder, out, blend):
+    """List the files this build wrote and the texture files it used (absolute paths), as JSON."""
+    outputs = [os.path.abspath(out)] + [p for p in (export.sidecar_path(os.path.abspath(out)),) if os.path.isfile(p)]
+    if blend:
+        outputs.append(os.path.abspath(blend))
+    textures = [t["path"] if os.path.isabs(t["path"]) else os.path.join(folder, t["path"])
+                for t in scene.get("textures") or []]
+    with open(path, "w", encoding="utf-8") as stream:
+        json.dump({"outputs": outputs, "textures": [os.path.abspath(t) for t in textures]}, stream, indent=1)
+
+
+def finish(scene, folder, out, blend, cameras=False, instance_colors="sidecar", record=None):
     empty_scene()
     collection = build.build(scene, folder)
     passed = export.export_gltf(os.path.abspath(out), collection, instance_colors=instance_colors,
                                 export_cameras=cameras)
     if blend:
         bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(blend))
+    if record:
+        write_record(record, scene, folder, out, blend)
     print(f"spindle: wrote {out} ({len(collection.all_objects)} objects; exporter options {len(passed)})")
 
 
@@ -53,6 +67,7 @@ def main(argv):
     for p in (s, r):
         p.add_argument("--cameras", action="store_true")
         p.add_argument("--instance-colors", choices=("sidecar", "inline"), default="sidecar")
+        p.add_argument("--record")
     r.add_argument("reader")
     r.add_argument("input")
     r.add_argument("out")
@@ -73,7 +88,7 @@ def main(argv):
                 scene = json.load(stream)
             schema.validate(scene)
             finish(scene, os.path.dirname(os.path.abspath(args.scene)), args.out, args.blend,
-                   args.cameras, args.instance_colors)
+                   args.cameras, args.instance_colors, args.record)
             return 0
         reader = registry.registry.get(args.reader)
         options = {}
@@ -86,7 +101,7 @@ def main(argv):
             raise FileNotFoundError(args.input)
         scene = schema.validate(reader.read(args.input, options))
         finish(scene, os.path.dirname(os.path.abspath(args.input)), args.out, args.blend,
-               args.cameras, args.instance_colors)
+               args.cameras, args.instance_colors, args.record)
         return 0
     except (OSError, json.JSONDecodeError, schema.SchemaError, registry.RegistryError) as error:
         print(f"spindle: {error}", file=sys.stderr)

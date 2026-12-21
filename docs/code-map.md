@@ -96,16 +96,17 @@ Game-agnostic. Modules marked "no" run in plain Python, without Blender.
 | [`registry.py`](../spindle/core/registry.py) | Readers and how title packages register them | `Reader`, `registry`, `load_formats()`, `RegistryError` | no |
 | [`build.py`](../spindle/core/build.py) | Builds a scene into one new collection: textures, materials (Principled BSDF), meshes, skins, armatures, animations (one action per clip, on NLA tracks), instanced objects; Y-up sources become Blender's Z-up | `build(scene, folder)` | yes |
 | [`export.py`](../spindle/core/export.py) | glTF export tuned for Godot 4.7; skips any option the running Blender lacks and reports it | `export_gltf(path, collection, instance_colors=...)` | yes |
-| [`cli.py`](../spindle/core/cli.py) | The headless commands `readers`, `scene` and `read` | `main(argv)` | yes |
+| [`cli.py`](../spindle/core/cli.py) | The headless commands `readers`, `scene` and `read`; `--record` lists what a build wrote, for the cache | `main(argv)` | yes |
 | [`readback.py`](../spindle/core/readback.py) | Read-back checks on a built or reopened scene (finite coordinates, armatures, animation ranges, weights); also a script on a `.blend` | `verify(scene)` | yes |
 | [`combine.py`](../spindle/core/combine.py) | Combines finished OBJ, GLB and glTF exports into one `.blend`, a collection per source, textures packed | `combine(sources, output)`; a script | yes |
 | [`compare.py`](../spindle/core/compare.py) | Reports what changed between two conversion outputs (before and after a reader or export change): added and removed assets, and per asset its meshes, materials, textures, skins, animations and nodes; text or JSON, exit 1 on a difference | `compare(before, after)`; `python3 spindle/core/compare.py BEFORE AFTER` | no |
-| [`batch.py`](../spindle/core/batch.py) | Runs many reads or scene builds from a JSON job list, a fresh Blender process each, with a read-back of each saved `.blend` | `run(jobs)`; `python3 spindle/core/batch.py JOBS.json` | no (it starts Blender) |
+| [`batch.py`](../spindle/core/batch.py) | Runs many reads or scene builds from a JSON job list, a fresh Blender process each, with a read-back of each saved `.blend`; through the conversion cache unless `--no-cache` | `run(jobs, cache=...)`; `python3 spindle/core/batch.py JOBS.json` | no (it starts Blender) |
+| [`cache.py`](../spindle/core/cache.py) | The conversion cache: keys jobs by input content, options and tool version, keeps copies of their outputs, checks every copy's hash and replaces only files it wrote itself | `Cache(folder)`, `Cache.key(job)` | no |
 | [`placement.py`](../spindle/core/placement.py) | Patches 4x4 float placement records in place, for writing edits back without touching other fields | `patch_position`, `patch_basis`, `basis_editor` | only `basis_editor` |
 | [`winding.py`](../spindle/core/winding.py) | Opt-in face-winding repair for formats whose winding is unreliable | `orient()`, `edge_conflicts()` | no |
 | [`rig.py`](../spindle/core/rig.py) | Puts named bone subtrees (for example Jaw, Head) into bone collections | `organize_controls(armature, groups)` | yes |
 
-The helpers (`readback`, `combine`, `compare`, `batch`, `placement`, `winding`, `rig`, `sidebar`) are described in
+The helpers (`readback`, `combine`, `compare`, `batch`, `cache`, `placement`, `winding`, `rig`, `sidebar`) are described in
 [tools.md](tools.md).
 
 ## The readers: spindle/formats/
@@ -139,6 +140,7 @@ flowchart LR
 |---|---|
 | [`test_core.py`](../tests/test_core.py), [`test_tools.py`](../tests/test_tools.py) | The schema, the registry, and the winding, placement and batch helpers, without Blender |
 | [`test_compare.py`](../tests/test_compare.py) | The change report on synthetic glTF, scene, texture and sidecar files, without Blender |
+| [`test_cache.py`](../tests/test_cache.py), [`blender_cache.py`](../tests/blender_cache.py) | The conversion cache: with a stand-in for Blender, then with real builds |
 | [`test_kz3.py`](../tests/test_kz3.py), `test_rc_*.py` | Each reader on synthetic files, without Blender |
 | [`test_credits.py`](../tests/test_credits.py) | CREDITS.md agrees with every file's own licence header |
 | [`test_run.py`](../tests/test_run.py) | `tests/run.py` and the flake run the same suites, commands and validator pin |
