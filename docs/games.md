@@ -8,7 +8,7 @@ Spindle's core is game-agnostic. A game is supported once it has a **reader** in
 |---|---|---|
 | Ratchet & Clank: HD collection (RC1, RC2, RC3) and Deadlocked HD | `rc.level`, `rc.hd_actor` | In `main`. Covers levels (Ties, Shrubs, terrain), Moby models, DDS textures and materials, with synthetic tests plus optional local checks against your own copy. Details in [formats-rc.md](formats-rc.md). |
 | Ratchet & Clank: later games (Tools of Destruction, Quest for Booty, A Crack in Time, All 4 One, Full Frontal Assault, Into the Nexus) | `rc.level`, `rc.actor` | In `main`. Covers levels, actor models and shader materials. |
-| Killzone 3 | `kz3.*` | In progress; no reader in `main` yet. |
+| Killzone 3 | `kz3.level` | In `main`. Reads one level core (from `data_ps3.psarc` or extracted) with the RTTI schema dumped from your own executable (`rtti=`): placed static meshes, vertex streams, DXT textures and materials, with synthetic tests. Skins, animation and the other asset kinds are still to come. Details in [formats-kz3.md](formats-kz3.md). |
 | Killzone 2 | `kz2.*` | Not started; Killzone 3 comes first. |
 | PlayStation 2 and PlayStation 1 games | | Planned. The core is not tied to the PS3. |
 
