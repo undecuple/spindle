@@ -23,7 +23,7 @@ run "$out/archive.log" read kz3.level "$game/level.psarc" "$out/archive.glb" \
 python3 "$root/tests/check_kz3_glb.py" "$out/files.glb" "$out/archive.glb"
 code=0
 "${cli[@]}" read kz3.level "$game/level.core" "$out/bad.glb" >"$out/bad.log" 2>&1 || code=$?
-if [[ $code != 2 ]] || ! grep -q "needs the RTTI schema" "$out/bad.log"; then
+if [[ $code != 2 ]] || ! grep -q "needs option rtti" "$out/bad.log"; then
   echo "FAIL: a read without the RTTI schema exited with $code, expected 2"
   exit 1
 fi

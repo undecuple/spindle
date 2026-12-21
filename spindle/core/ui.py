@@ -1,9 +1,10 @@
 """Add-on preferences and menu operators. Registered from the package's register()."""
 import json
 import os
+import textwrap
 
 import bpy
-from bpy.props import EnumProperty, StringProperty
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty, StringProperty
 from bpy_extras.io_utils import ExportHelper, ImportHelper
 
 from . import build, export, registry, schema
@@ -45,19 +46,148 @@ class SPINDLE_OT_import_scene(bpy.types.Operator, ImportHelper):
         return {"FINISHED"}
 
 
+def _declared(item):
+    """The Option a dialog row stands for, or None (a reader that is no longer installed)."""
+    try:
+        return registry.registry.get(item.reader).options.get(item.name)
+    except registry.RegistryError:
+        return None
+
+
+_CHOICES = {}  # (reader, option) -> enum items; Blender needs the strings of dynamic enum items kept alive
+
+
+def _choice_items(self, context):
+    option = _declared(self)
+    key = (self.reader, self.name)
+    if key not in _CHOICES:
+        choices = option.choices if option else ()
+        unset = "Choose one" if option and option.required else \
+            (f"Default ({option.default})" if option and option.default else "Default")
+        _CHOICES[key] = [("NONE", unset, "Not set")] + [(c, c, c) for c in choices]
+        _CHOICES[key] = [(ident, name, desc, number) for number, (ident, name, desc) in enumerate(_CHOICES[key])]
+    return _CHOICES[key]
+
+
+def _choice_get(self):
+    option = _declared(self)
+    value = self.value.lower()
+    return option.choices.index(value) + 1 if option and value in option.choices else 0
+
+
+def _choice_set(self, number):
+    option = _declared(self)
+    self.value = option.choices[number - 1] if option and 0 < number <= len(option.choices) else ""
+
+
+def _value_get(self):
+    return self.value
+
+
+def _value_set(self, value):
+    self.value = value
+
+
+class SPINDLE_PG_option(bpy.types.PropertyGroup):
+    """One option a script passes: options=[{"name": "game", "value": "rc1"}], like --option game=rc1."""
+    value: StringProperty(name="Value")
+
+
+class SPINDLE_PG_option_row(bpy.types.PropertyGroup):
+    """One row of the import dialog: reader and name say which option it is; value is what the reader gets. choice,
+    file and folder are views of value for options with choices, file paths and folder paths."""
+    reader: StringProperty(name="Reader")
+    value: StringProperty(name="Value", description="The option's value, as --option NAME=VALUE gives it")
+    choice: EnumProperty(name="Value", items=_choice_items, get=_choice_get, set=_choice_set)
+    file: StringProperty(name="Value", subtype="FILE_PATH", get=_value_get, set=_value_set)
+    folder: StringProperty(name="Value", subtype="DIR_PATH", get=_value_get, set=_value_set)
+
+
+def sync_options(props):
+    """Give the dialog one row per option of every installed reader, keeping the values already there (Blender
+    remembers them from the last import)."""
+    have = {(row.reader, row.name) for row in props.rows}
+    for reader in registry.registry.all():
+        for name in reader.options:
+            if (reader.id, name) not in have:
+                row = props.rows.add()
+                row.reader, row.name = reader.id, name
+
+
+def option_values(props, reader):
+    """The options this import gives the reader: in the dialog, the reader's own rows that have a value; then any
+    options a script passed, which win. The shared check validates the result like --option on the command line."""
+    values = {}
+    if props.from_dialog:
+        for row in props.rows:
+            option = reader.options.get(row.name) if row.reader == reader.id else None
+            if option is not None and row.value:
+                values[row.name] = bpy.path.abspath(row.value) if option.kind in ("file", "folder") else row.value
+    for item in props.options:
+        if item.value:
+            values[item.name] = item.value
+    return values
+
+
+def dialog_problems(props):
+    """What stops the import, in the words the dialog shows: the shared option check for the selected reader."""
+    if props.reader == "NONE":
+        return ["No format readers are installed"]
+    reader = registry.registry.get(props.reader)
+    return registry.option_problems(reader, props.filepath, option_values(props, reader))
+
+
 class SPINDLE_OT_import_game(bpy.types.Operator, ImportHelper):
     """Import one of your own game files through an installed reader"""
     bl_idname = "spindle.import_game"
     bl_label = "Import game file"
     filter_glob: StringProperty(default="*", options={"HIDDEN"})
     reader: EnumProperty(name="Reader", items=_reader_items)
+    options: CollectionProperty(type=SPINDLE_PG_option, name="Reader options", options={"HIDDEN", "SKIP_SAVE"},
+                                description="Options for the reader, as name and value (for scripts)")
+    rows: CollectionProperty(type=SPINDLE_PG_option_row, options={"HIDDEN"})
+    from_dialog: BoolProperty(default=False, options={"HIDDEN", "SKIP_SAVE"})
+    show_help: BoolProperty(name="Explain the options", default=False)
+
+    def invoke(self, context, event):
+        sync_options(self)
+        self.from_dialog = True
+        return ImportHelper.invoke(self, context, event)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.prop(self, "reader")
+        if self.reader == "NONE":
+            return
+        reader = registry.registry.get(self.reader)
+        rows = {(row.reader, row.name): row for row in self.rows}
+        column = layout.column(align=True)
+        for name, option in reader.options.items():
+            row = rows.get((reader.id, name))
+            if row is None:
+                continue
+            label = option.label or name.replace("_", " ").capitalize()
+            if option.needed(self.filepath):
+                label += " (required)"
+            view = "choice" if option.choices else {"file": "file", "folder": "folder"}.get(option.kind, "value")
+            column.prop(row, view, text=label)
+            if self.show_help and option.help:
+                for line in textwrap.wrap(option.help, 48):
+                    column.label(text=line)
+        layout.prop(self, "show_help")
+        for problem in dialog_problems(self):
+            box = layout.box()
+            box.alert = True
+            for n, line in enumerate(textwrap.wrap(problem, 48)):
+                box.label(text=line, icon="ERROR" if n == 0 else "BLANK1")
 
     def execute(self, context):
         if self.reader == "NONE":
             self.report({"ERROR"}, "No format readers are installed")
             return {"CANCELLED"}
         try:
-            scene = schema.validate(registry.registry.get(self.reader).read(self.filepath, {}))
+            reader = registry.registry.get(self.reader)
+            scene = schema.validate(registry.run_reader(reader, self.filepath, option_values(self, reader)))
             build.build(scene, os.path.dirname(self.filepath))
         except (OSError, ValueError) as error:
             self.report({"ERROR"}, str(error))
@@ -90,7 +220,8 @@ def _export_menu(self, context):
     self.layout.operator(SPINDLE_OT_export_godot.bl_idname, text="glTF for Godot (.glb)")
 
 
-CLASSES = (SPINDLE_Preferences, SPINDLE_OT_import_scene, SPINDLE_OT_import_game, SPINDLE_OT_export_godot)
+CLASSES = (SPINDLE_Preferences, SPINDLE_PG_option, SPINDLE_PG_option_row, SPINDLE_OT_import_scene,
+           SPINDLE_OT_import_game, SPINDLE_OT_export_godot)
 
 
 def register():

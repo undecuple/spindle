@@ -19,6 +19,8 @@ New to the code? [docs/code-map.md](docs/code-map.md) shows where everything is 
 - **Readers:**
   - put them in `spindle/formats/<title>/`;
   - read only the file they're given, never write next to it, and hold no keys;
+  - declare every option they read as an `Option` (required or not, choices, file or folder), so the CLI and the
+    Blender import dialog can check and show it ([docs/core.md](docs/core.md#adding-a-reader-formatstitle));
   - document the format in `docs/`, marking guesses as assumptions;
   - extend the neutral scene in the core rather than work around it in one reader: an optional field with a
     default and a test ([docs/core.md](docs/core.md)).

@@ -37,6 +37,11 @@ blender ... -- read kz3.level LEVEL.core OUT.glb --option rtti=RTTI.json --optio
 | `textures` | Folder for the decoded textures (DDS). It must be outside the input's folder. Without it, materials list their samplers but get no images. |
 | `occluders` | `1` keeps depth-only (occluder) primitives. Default `0`. |
 
+**In Blender,** *File › Import › Game file*, with the reader `Killzone 3 level core`, shows the same options in its
+side panel: *RTTI schema* and *Texture folder* as path fields, *Archive entry* and *Shared cores* as text. *Archive
+entry* is marked required when the selected file is a `.psarc`. The panel lists a missing RTTI schema or entry
+before Import runs; with `SPINDLE_KZ3_RTTI` set, the schema is not missing.
+
 **The RTTI schema.** Every `.core` object is a reflected class. Its members come from the RTTI the game's executable
 carries, so the reader needs that schema. It is the same JSON the Killzone 3 port's tools use (`{"classes": [...],
 "types": {...}}`), dumped from the player's own decrypted executable. It is game-derived data, so it is never in
@@ -87,7 +92,9 @@ tools, read-only; only counts are kept here).
 
 The reader never guesses.
 - A payload that disagrees with its own header raises `FormatError`. So do a stored object length that does not
-  match, bytes left over, or an index outside its array. `FormatError` is a `SchemaError`, so the CLI exits with 2.
+  match, bytes left over, or an index outside its array. The CLI reports it in one line and exits with 2.
+- A missing `rtti` (and no `SPINDLE_KZ3_RTTI`), a `.psarc` input without `entry`, an unknown option or an
+  `occluders` value other than `0` or `1` is refused before anything is read, with exit 2.
 - Anything not read yet is left out and counted on the root object. That covers skinned meshes, texture formats
   other than DXT, cube maps, unresolved external references, occluders and primitives whose vertices fall outside
   their bounding box. The counts are named `kz3_<what>`.
@@ -121,3 +128,5 @@ nix develop ./nix -c tests/run.sh       # includes tests/test_kz3.py and tests/k
     its bounds.
 - `tests/kz3_cli.sh` runs the real CLI in Blender on the files and on the archive, checks both GLBs
   (`tests/check_kz3_glb.py`) and checks that a read without the schema exits with 2.
+- `tests/blender_addon.py` imports both input forms through the installed add-on's *Game file* operator, and checks
+  that a loose core without `rtti`, an archive without `entry` and a bad `occluders` value are refused by name.

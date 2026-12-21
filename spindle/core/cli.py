@@ -11,8 +11,12 @@ Export options for scene and read: --cameras (include cameras, for cinematic too
 --instance-colors sidecar|inline (where per-instance vertex colours go; default sidecar). --record FILE writes a
 JSON list of what the build wrote and the texture files it used, for the batch runner's conversion cache.
 
-Exit codes: 0 done, 1 build or export failed, 2 bad arguments, input or scene. Blender's own --python-exit-code 1
-turns an unexpected Python error into 1 as well.
+Before a read, the options are checked against what the reader declares (registry.check_options, the same check
+the import dialog runs): an unknown option, a missing required one or a value outside its choices exits with 2. So
+does an input the reader refuses (malformed, or an option value it cannot use).
+
+Exit codes: 0 done, 1 build or export failed, 2 bad arguments, options, input or scene. Blender's own
+--python-exit-code 1 turns an unexpected Python error into 1 as well.
 """
 import argparse
 import json
@@ -99,7 +103,7 @@ def main(argv):
             options[key] = value
         if not os.path.exists(args.input):
             raise FileNotFoundError(args.input)
-        scene = schema.validate(reader.read(args.input, options))
+        scene = schema.validate(registry.run_reader(reader, args.input, options))
         finish(scene, os.path.dirname(os.path.abspath(args.input)), args.out, args.blend,
                args.cameras, args.instance_colors, args.record)
         return 0
