@@ -127,15 +127,25 @@ def tods_vertices(extra_vertices=b"", extra_index=b""):
 LIGHTMAP_UVS = ((0.0, 0.0), (0.5, 0.0), (0.5, 0.5), (0.0, 0.5))
 
 
+# Then a Shrub (4 x 14 bytes at 252; 6 indices at 18), a foliage branch (3 x 20 bytes at 308; 3 indices at 24), its
+# card corners (4 x 8 bytes at 368) and card centre (8 bytes at 400).
 def level_vertices(stream=LIGHTMAP_UVS):
     from test_rc_later_level import TIE_INDEX, tie_vertices
     terrain = b"".join(pack("4h2e2e8x", x, 0, z, 0, u, v, u / 2, v / 2)
                        for x, z, u, v in ((0, 0, 0.0, 0.5), (512, 0, 0.5, 0.5), (0, 512, 0.0, 0.0)))
     uvs = b"".join(pack("2e", *uv) for uv in stream)
-    return tods_vertices(tie_vertices() + uvs + terrain, pack("12H", *TIE_INDEX) + pack("3H", 0, 1, 2))
+    shrub = b"".join(pack("3hH2eH", x, y, 0, 7, u, v, 9) for x, y, u, v in
+                     ((0, 0, 0, 0), (256, 0, 1, 0), (256, 512, 1, 1), (0, 512, 0, 1)))
+    branch = b"".join(pack("6e8x", x, y, 0, 1, u, v) for x, y, u, v in ((0, 0, 0, 0), (1, 0, 1, 0), (0, 3, 0, 1)))
+    corners = b"".join(pack("4e", *c) for c in ((-1, 0, 0, 1), (1, 0, 1, 1), (1, 2, 1, 0), (-1, 2, 0, 0)))
+    centre = pack("3eH", 5, 0, 0, 0)
+    assert len(terrain) == 72 and len(shrub) == 56 and len(branch) == 60
+    return tods_vertices(tie_vertices() + uvs + terrain + shrub + branch + corners + centre,
+                         pack("12H", *TIE_INDEX) + pack("3H", 0, 1, 2) + pack("6H", 0, 1, 2, 0, 2, 3)
+                         + pack("3H", 0, 1, 2))
 
 
-def level_sections(uv_tag=0x0000, pool_stride=0x20):
+def level_sections(uv_tag=0x0000, pool_stride=0x20, shrub_bits=0b11, shrub_instances=3, foliage_model=0xA200):
     def sections(at):
         tie = pack("I11xB4xI8x3f", at(0x3410), 1, 84, 1.0, 1.0, 1.0) + bytes(84)
         mesh = bytearray(64)
@@ -161,7 +171,25 @@ def level_sections(uv_tag=0x0000, pool_stride=0x20):
         anims = pack("3I20x", 1, 1, 0)
         anims += pack("HHHxxI4x3f", 0x1000, 4, 0, 0, 0.25, 0.0, 0.01) + bytes(36)
         anims += pack("HHHxxI4x3f", uv_tag, 4, 0, 0, 0.0, 0.5, 0.0) + bytes(36)
-        return [(0x3400, tie, 1, 0x80), (0x3410, bytes(mesh), 1, 64),
+        shrub = pack("3I20xH14x", 252, 18, 6, 0)
+        container = bytearray(0x130)
+        struct.pack_into(">4I", container, 0, shrub_instances, 0x10, 1, 0xD0)
+        for i in range(3):
+            struct.pack_into(">3ff3f4x3f", container, 0x10 + 0x40 * i, 10 * i, 0, 0, 2.0, 1, 0, 0, 0, 1, 0)
+        struct.pack_into(">8B", container, 0xD0 + 0x40, 1, 0, 2, 1, 0, 0, 0, 0)   # (count, offset) ranges
+        struct.pack_into(">I", container, 0xD0 + 0x4C, shrub_bits)               # classes 1 and 0, high to low
+        foliage = bytearray(0xB0)
+        struct.pack_into(">I", foliage, 0x08, 0)                                 # texture ordinal 0
+        struct.pack_into(">I", foliage, 0x18, 308)
+        struct.pack_into(">IHH", foliage, 0x20, 24, 3, 0)                        # branch LOD 0
+        struct.pack_into(">3I", foliage, 0x40, 368, 400, 1)
+        struct.pack_into(">HHf", foliage, 0x50, 0, 4, 10.0)                      # card LOD 0: corners 0-4
+        place_foliage = bytearray(0xE0)
+        place_foliage[:64] = pack("16f", 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 20, 1)
+        struct.pack_into(">I", place_foliage, 0xC4, at(foliage_model))
+        return [(0xB100, shrub + shrub, 2, 0x30), (0x9540, bytes(container), 1, len(container)),
+                (0xA200, bytes(foliage), 1, 0xB0), (0x9340, bytes(place_foliage), 1, 0xE0),
+                (0x3400, tie, 1, 0x80), (0x3410, bytes(mesh), 1, 64),
                 (0x9240, placement((10, 0, 0), 0) + placement((0, 0, 10), 0xFFFF), 2, 0x80),
                 (0x6200, bytes(ufrag), 1, 0x80), (0x5400, pool[:pool_stride * 2], 2, pool_stride),
                 (0x5C00, anims, 1, len(anims))]
@@ -258,6 +286,56 @@ class TodsAnimationTest(TodsTest):
         self.assertEqual(tod_animations.effective(head)[0]["frames"], 2)
         # Without the pair rule (an 8-bit track present), every stored record is a frame.
         self.assertEqual(tod_animations.effective({**head, "t8": 1})[0]["frames"], 4)
+
+
+class TodsVegetationTest(TodsTest):
+    def test_shrubs_and_foliage(self):
+        self.cache(tods_main(extra=level_sections()), level_vertices())
+        scene = self.level()
+        schema.validate(scene)
+        root = scene["objects"][0]["properties"]
+        self.assertEqual((root["rc_count_shrub"], root["rc_count_foliage"]), (3, 1))
+        objects = {o["name"]: o for o in scene["objects"]}
+        first, second = objects["Shrub_0_00000"], objects["Shrub_0_00001"]
+        # The class bits are taken high to low: the first range is class 1, the second class 0.
+        self.assertEqual((first["properties"]["shrub_class"], second["properties"]["shrub_class"]), (1, 0))
+        self.assertEqual((first["properties"]["source_instance"], second["properties"]["source_instance"]), (0, 1))
+        self.assertEqual(second["translation"], [10.0, 0.0, 0.0])                # yards: source units kept
+        self.assertEqual(second["scale"], [2.0, 2.0, 2.0])
+        self.assertNotEqual(first["mesh"], second["mesh"])                       # two descriptors
+        self.assertIs(second["mesh"], objects["Shrub_0_00002"]["mesh"])          # instanced
+        shrub = scene["meshes"][second["mesh"]]
+        self.assertEqual(shrub["positions"][2], [1.0, 2.0, 0.0])                 # int16 / 256
+        self.assertEqual(shrub["faces"], [[0, 1, 2], [0, 2, 3]])
+        self.assertEqual(shrub["uvs"][0][2], [1.0, 0.0])
+        self.assertEqual(scene["materials"][shrub["face_materials"][0]]["name"], "Shader_00000000")
+        foliage = objects["Foliage_0_00000"]
+        self.assertEqual(foliage["translation"], [0.0, 0.0, 20.0])
+        mesh = scene["meshes"][foliage["mesh"]]
+        self.assertEqual(mesh["faces"], [[0, 1, 2], [3, 4, 5], [6, 3, 5]])
+        self.assertEqual(mesh["positions"][1], [1.0, 0.0, 0.0])                  # half-float branch, yards
+        self.assertEqual(mesh["positions"][5], [6.0, 2.0, 0.0])                  # card: centre + (size x, size y, 0)
+        mat = scene["materials"][mesh["face_materials"][0]]
+        self.assertEqual((mat["name"], mat["alpha_mode"], mat["double_sided"]), ("Foliage_T0000", "CLIP", True))
+        self.assertEqual(mat["textures"][0]["role"], "base_color")
+
+    # Must-fail controls.
+    def test_cluster_mask_and_ranges_must_agree(self):
+        self.cache(tods_main(extra=level_sections(shrub_bits=0b111)), level_vertices())
+        with self.assertRaisesRegex(ValueError, "2 ranges for 3 classes"):
+            self.level()
+
+    def test_shrub_instances_must_match_the_clusters(self):
+        for instances, error in ((2, "out of bounds"), (4, "instance 3 is not referenced")):
+            with self.subTest(instances=instances):
+                self.cache(tods_main(extra=level_sections(shrub_instances=instances)), level_vertices())
+                with self.assertRaisesRegex(ValueError, error):
+                    self.level()
+
+    def test_foliage_placement_needs_a_descriptor(self):
+        self.cache(tods_main(extra=level_sections(foliage_model=0x3400)), level_vertices())
+        with self.assertRaisesRegex(ValueError, "unknown descriptor"):
+            self.level()
 
 
 class TodsLightmapTest(TodsTest):

@@ -320,6 +320,8 @@ def later_level(path, options):
                                               tod.terrain(obj, mesh, props, index, row)) if tod else None)
         scene["objects"].append(attach(obj, mesh_index))
         counts["Terrain"] += 1
+    if tod:
+        tod.vegetation(materials)
     if len(scene["objects"]) == 1:
         raise ValueError("Level has no supported geometry")
     root["properties"]["rc_count_tie"] = counts["Tie"]

@@ -122,6 +122,28 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \
     part's record is kept raw in the mesh's `uv_animation` (scroll per second, rotation per 60 Hz frame, applied as
     -angle, and the record offset). Nothing animates it yet (the schema has no UV animation).
   - **UFrag ids:** the row's u64 at +0x00 as `ufrag_id`.
+  - **Shrubs.** 0xB100 holds 0x30-byte descriptors (vertex byte offset +0x00 and index offset in u16 units +0x04
+    into vertices.dat, index count +0x08, shader index +0x20). Vertices are 14 bytes: int16 position / 256 (source
+    units, as the terrain), a runtime word, half2 UV, a runtime word. One mesh per descriptor (`Shrub_<offset hex>`).
+    Placements come from the single container in 0x9540 (instance count, instance table, cluster count, cluster
+    table, offsets within the container). A 0x60-byte cluster holds four (count, offset) ranges at +0x40, a 32-bit
+    class mask at +0x4C (set bits taken from high to low and paired with the populated ranges) and the first instance
+    at +0x54. A 0x40-byte instance holds the position, a uniform scale at +0x0C and two basis rows at +0x10 and
+    +0x20; the third row is their cross product. Objects are `Shrub_0_<n>` in decoded cluster order (the order of
+    `DEBUG.DAT`'s Shrub instance names), with `shrub_class`, `cluster`, `source_instance`, `source_offset` and the
+    64 instance bytes (`source_instance_hex`). Ranges out of bounds, a mask that disagrees with the ranges, an
+    instance used twice or never, or a non-finite transform is an error.
+  - **Foliage.** 0xA200 holds 0xB0-byte descriptors: texture ordinal in the 0x5200 table (+0x08), branch vertices
+    (+0x18) up to the card corners (+0x40), four branch LODs (u32 index offset, u16 count) at +0x20, card centres
+    (+0x44), the used card-LOD count (+0x48) and five card LOD ranges (u16 begin, u16 end, f32 threshold) at +0x50.
+    Branch vertices are 20 bytes (half position x4, half2 UV at +8); the first non-empty branch LOD is read. Card
+    corners are half (size x, size y, u, v), centres half3 plus a runtime word, four corners per centre; LOD 0 is
+    expanded to centre + (size x, size y, 0) and two triangles per card, (0, 1, 2) and (3, 0, 2), as
+    Insomniac_Blender does (the cards face the camera in game; that is not reproduced). The other LODs stay raw in
+    the mesh's `branch_lods` and `card_lods`. The material `Foliage_T<ordinal>` is the ordinal's texture, `CLIP` at
+    0.5 (ASSUMPTION: no game alpha reference is known) and double-sided. Placements are 0xE0-byte rows of 0x9340: a
+    row-vector matrix at +0x00 and the descriptor pointer at +0xC4 (an unknown descriptor is an error). Objects are
+    `Foliage_0_<n>` with the matrix kept as for Ties.
 
 ### `rc.actor`, later profiles
 
@@ -208,8 +230,8 @@ player's own `DEBUG.DAT` files, given as options.
 | Inline Moby animations | 0x3A headers, controls, 16- and 8-bit tracks; ToD rules (8-bit << 2, 16-byte strides, pair frames) | None | Ported: `rc.actor` (`tod_animations.py`) |
 | Ties | 0x3400 headers, 0x40 meshes, shader at +0x28 | Same | Unchanged |
 | UFrag terrain, Tie placements | 0x6200, 0x9240 | Same (positions / 256, row-vector matrices) | Gaps ported (`tod_level.py`): lightmap indices and UVs, UV animations, UFrag ids |
-| Shrubs | 0xB100 descriptors, 0x9540 clusters | None | To port |
-| Foliage | 0xA200 descriptors (branches and sprite cards), 0x9340 placements | None | To port |
+| Shrubs | 0xB100 descriptors, 0x9540 clusters | None | Ported (`tod_level.py`) |
+| Foliage | 0xA200 descriptors (branches and sprite cards), 0x9340 placements | None | Ported (`tod_level.py`): branches and LOD 0 cards |
 | Gameplay Moby placements, class names | `gameplay.dat` 0x7340; class block 0x25200; `kVTGenEnums` in the game-wide `DEBUG.DAT` | None | To port |
 | Gameplay context | Paths, volumes, Clues, controllers, pods, areas, scents | None | Not yet (lower priority) |
 | `DEBUG.DAT` names | Prototype, instance and shader names from the level's `DEBUG.DAT` | None | To port, from the player's file given as an option |
@@ -270,6 +292,11 @@ level; every placed object is its child), because the schema's textures have no 
 | later Terrain object | `rc_group`, `zone_id`, `source_index`, `source_offset` | zone, row index, row offset |
 | tods Tie / Terrain object | `lightmap_index`, `lightmap_texture`, `lightmap_scale` (Tie), `ufrag_id` (Terrain) | baked lightmap pool index and its texture, the Tie's raw +0x60 scale, the UFrag's u64 id |
 | tods mesh | `lightmap_uv`, `lightmap_uv_parts`, `lightmap_uv_rejected`, `uv_animation` | UV layer 1 source, Tie parts with lightmap UVs or with an implausible stream, raw UV animation records |
+| tods Shrub object | `rc_group`, `source_index`, `model_id`, `shrub_class`, `cluster`, `source_instance`, `source_offset`, `source_instance_hex` | decode order, descriptor offset (hex), class bit, cluster, instance index and offset, the 64 instance bytes |
+| tods Foliage object | `rc_group`, `source_index`, `model_id`, `source_offset`, `source_matrix`, `source_matrix_hex` | row, descriptor offset (hex), row offset, matrix as for Ties |
+| tods Shrub / Foliage mesh | `source`, `degenerate`, `no_indices`, `branch`, `cards`, `branch_lods`, `card_lods` | descriptor fields, set-aside triangles, what was expanded, the LODs not read |
+| tods foliage material | `foliage_texture_index`, `texture_id`, `unsupported_format` | the texture ordinal and record |
+| tods root | `rc_count_shrub`, `rc_count_foliage` | placements read |
 | tods root | `lightmap.<i>.entry`, `.format`, `.not_local`, `.unsupported_format`, `.missing` | pool entries used: the 32 bytes, GCM format byte, and why one has no texture |
 | actor root | `rc_skin_weights`, `actor.<uid>.skipped`, `actor.<uid>.missing`, `rc_count_actor` | weight convention, models not read and why |
 | actor armature | `source_actor_id`, `source_offset`, `rc_skeleton_offset` | uid (16 hex digits) or row, model and skeleton offsets |
@@ -393,7 +420,10 @@ writer. No binary blob is copied from anywhere.
   animation count without a table (the actor skipped), `animations=on` for another profile, the mask, wrap, shift and
   pair rules on their own. Lightmaps and UV animations: a Tie with a lightmap-UV stream, a lit and an unlit placement,
   a UFrag with a main-memory pool entry, a 2x2 ARGB8 pool texture, a UFrag and a Tie UV animation. Must-fail
-  controls: an out-of-range stream (rejected, one UV layer), a Moby tag in the Tie block, a pool stride of 0x10.
+  controls: an out-of-range stream (rejected, one UV layer), a Moby tag in the Tie block, a pool stride of 0x10. Shrubs
+  and Foliage: two Shrub classes in one cluster (class order high to low, instancing, int16 / 256 positions), a
+  foliage branch and one card. Must-fail controls: a class mask with more bits than ranges, an instance count below
+  and above the clusters' ranges, a foliage placement pointing outside the descriptors.
 - `test_rc_hd_actors.py`: resident models in an rc1 and a dlhd engine (a three-bone chain with a degenerate triangle,
   a special texture id, a vertex with no weight and one whose weights sum to 100 with a first weight of 0, checked as
   raw byte/255 and listed in `w0_zero_vertices`; a rigid model; a model weighting a bone past the count), a

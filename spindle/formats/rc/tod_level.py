@@ -1,7 +1,8 @@
 # Ported from Insomniac_Blender (Insomniac Asset IO), https://github.com/Tzeentchnet/Insomniac_Blender,
 # release 0.7.9 (commit 8e44152): insomniac_asset_io/games/ratchet_tod/reader.py (read_tie's lightmap-UV stream,
-# _tie_lightmap_uvs, _lightmap_infos, read_zones' Tie lightmap fields, _read_terrain's UFrag fields) and
-# insomniac_asset_io/games/ratchet_tod/uv_animations.py (parse_uv_animations).
+# _tie_lightmap_uvs, _lightmap_infos, read_zones' Tie lightmap fields and foliage placements, _read_terrain's UFrag
+# fields, read_shrub, read_foliage, _read_shrub_instances), insomniac_asset_io/games/ratchet_tod/uv_animations.py
+# (parse_uv_animations) and insomniac_asset_io/games/resistance_2/reader.py (_decode_foliage_sprite_mesh).
 # Copyright (C) Insomniac Asset IO contributors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Insomniac Asset IO is free software licensed under the GNU General Public License, version 3 or (at your option)
@@ -18,9 +19,13 @@
   lightmap UVs are the vertex's half2 at +0x0C; a Tie mesh's are a half2 stream after the Tie's 0x14-stride vertex
   block, gated by the mesh's +0x0E byte and indexed by its +0x06 u16.
 - Animated UVs: section 0x5C00, a 0x20-byte header of three counts (UFrag, Tie, Moby records) and 0x40-byte records.
+- Shrubs: 0x30-byte descriptors in 0xB100 (14-byte vertices, int16 positions / 256), placed by the clustered
+  container in 0x9540.
+- Foliage: 0xB0-byte descriptors in 0xA200 (half-float branch meshes and sprite cards), placed by 0x9340 rows.
 """
 import math
 
+from . import neutral
 from .binary import read
 from .textures import compressed_dds, png, swizzled_rgba
 
@@ -29,6 +34,24 @@ LOCAL = 1
 UV_ANIMATION = 0x5C00
 UV_FRAMES_PER_SECOND = 60.0
 KINDS = {1: "ufrag", 0: "tie", 2: "moby", 3: "moby"}
+SHRUB, SHRUB_PLACEMENTS, FOLIAGE, FOLIAGE_PLACEMENTS = 0xB100, 0x9540, 0xA200, 0x9340
+MAX_SHRUB_CLASSES = 32
+MAX_INSTANCES = 1_000_000
+MAX_INDICES = 10_000_000
+
+
+def cross(a, b):
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+
+def stride(main, kind, width, label):
+    """(start, count) of a record section that must have the given stride, or None when absent."""
+    if kind not in main.sections:
+        return None
+    start, count, actual = main.sections[kind]
+    if actual != width:
+        raise ValueError(f"{label} section {kind:x} has stride {actual:#x}; expected {width:#x}")
+    return start, count
 
 
 def linear_rgba(pixels, off, fmt, w, h):
@@ -224,3 +247,224 @@ class TodLevel:
         else:
             props["lightmap_uv_rejected"] = True
         self.place_lightmap(obj, lightmap)
+
+    # Mesh helper shared by Shrubs and Foliage.
+    def add_mesh(self, builder, props):
+        """Index of the built mesh, or None when no face survives (its properties then go to the root)."""
+        mesh = builder.build()
+        neutral.mesh_properties(self.root, builder.name, mesh, props)
+        if mesh is None:
+            return None
+        self.scene["meshes"].append(mesh)
+        return len(self.scene["meshes"]) - 1
+
+    def place(self, obj, mesh_index):
+        if mesh_index is None:
+            obj["properties"]["rc_no_faces"] = True
+        else:
+            obj["mesh"] = mesh_index
+        self.scene["objects"].append(obj)
+
+    # Shrubs.
+    def shrub_mesh(self, offset, materials):
+        vertex, index, count = read(self.main.data, offset, "3I")
+        (shader,) = read(self.main.data, offset + 0x20, "H")
+        if count > MAX_INDICES or count % 3:
+            raise ValueError(f"Shrub {offset:x}: index count {count} is not a triangle list")
+        builder = neutral.MeshBuilder(f"Shrub_{offset:x}")
+        props = {"source": f"vertex={vertex} index={index} count={count} shader={shader}"}
+        if not count:
+            props["no_indices"] = True
+            return self.add_mesh(builder, props)
+        vbase, _, vsize = self.level.vertices.section(0x9000)
+        ibase, _, isize = self.level.vertices.section(0x9100)
+        if index * 2 + count * 2 > isize:
+            raise ValueError(f"Shrub {offset:x}: index buffer overrun")
+        indices = read(self.level.vertices.data, ibase + index * 2, f"{count}H")
+        vertices = max(indices) + 1
+        if vertex + vertices * 0x0E > vsize:
+            raise ValueError(f"Shrub {offset:x}: vertex buffer overrun")
+        for j in range(vertices):
+            x, y, z, _, u, v = read(self.level.vertices.data, vbase + vertex + 0x0E * j, "3hH2e")
+            if not math.isfinite(u + v):
+                raise ValueError(f"Shrub {offset:x}: texture coordinates are not finite")
+            builder.vertex((x / 256, y / 256, z / 256), (u, v))
+        material = materials.get(shader)
+        for k in range(0, count, 3):
+            builder.triangle(*indices[k:k + 3], material, f"@{k}")
+        if builder.degenerate:
+            props["degenerate"] = builder.degenerate_text()
+        return self.add_mesh(builder, props)
+
+    def shrubs(self, materials):
+        """Shrub meshes and their clustered placements; returns the number of placements."""
+        models = stride(self.main, SHRUB, 0x30, "Shrub")
+        if SHRUB_PLACEMENTS not in self.main.sections:
+            return 0
+        base, containers, length = self.main.sections[SHRUB_PLACEMENTS]
+        if containers != 1 or length < 0x60:
+            raise ValueError("Expected one Shrub placement container")
+        count, table, clusters, cluster_table = read(self.main.data, base, "4I")
+        if count > MAX_INSTANCES or clusters > MAX_INSTANCES:
+            raise ValueError("Unreasonable Shrub placement counts")
+        if table + count * 0x40 > length or cluster_table + clusters * 0x60 > length:
+            raise ValueError("Shrub placement tables overrun their container")
+        offsets = [models[0] + 0x30 * i for i in range(models[1])] if models else []
+        if len(offsets) > MAX_SHRUB_CLASSES:
+            raise ValueError(f"Shrub clusters address at most {MAX_SHRUB_CLASSES} classes, found {len(offsets)}")
+        meshes, seen, order = {}, [False] * count, 0
+        for c in range(clusters):
+            cluster = base + cluster_table + 0x60 * c
+            ranges = [r for r in (read(self.main.data, cluster + 0x40 + 2 * i, "2B") for i in range(4)) if r[0]]
+            (bits,) = read(self.main.data, cluster + 0x4C)
+            (first,) = read(self.main.data, cluster + 0x54, "H")
+            # Set class bits are taken from high to low and paired with the populated ranges.
+            classes = [i for i in range(MAX_SHRUB_CLASSES - 1, -1, -1) if bits >> i & 1]
+            if len(ranges) != len(classes):
+                raise ValueError(f"Shrub cluster {c} has {len(ranges)} ranges for {len(classes)} classes")
+            for shrub, (number, start) in zip(classes, ranges):
+                if shrub >= len(offsets):
+                    raise ValueError(f"Shrub cluster {c} references missing class {shrub}")
+                if first + start + number > count:
+                    raise ValueError(f"Shrub cluster {c} range is out of bounds")
+                if shrub not in meshes:
+                    meshes[shrub] = self.shrub_mesh(offsets[shrub], self.materials)
+                for k in range(number):
+                    instance = first + start + k
+                    if seen[instance]:
+                        raise ValueError(f"Shrub instance {instance} is referenced more than once")
+                    seen[instance] = True
+                    at = base + table + instance * 0x40
+                    position = read(self.main.data, at, "3f")
+                    (scale,) = read(self.main.data, at + 0x0C, "f")
+                    row_x, row_y = read(self.main.data, at + 0x10, "3f"), read(self.main.data, at + 0x20, "3f")
+                    if not all(math.isfinite(v) for v in (*position, scale, *row_x, *row_y)):
+                        raise ValueError(f"Shrub instance {instance} transform is not finite")
+                    # Two basis rows are stored; the third is their cross product. Columns = rows x scale.
+                    rows = (row_x, row_y, cross(row_x, row_y))
+                    matrix = [[rows[c2][r] * scale for c2 in range(3)] + [position[r]] for r in range(3)]
+                    obj = {"name": f"Shrub_0_{order:05d}", "parent": 0, "properties": {
+                        "rc_group": "Shrub", "source_index": order, "model_id": f"{offsets[shrub]:x}",
+                        "shrub_class": shrub, "cluster": c, "source_instance": instance, "source_offset": at,
+                        "source_instance_hex": neutral.hexbytes(self.main.data[at:at + 0x40])}}
+                    neutral.place(obj, matrix + [[0.0, 0.0, 0.0, 1.0]])
+                    self.place(obj, meshes[shrub])
+                    order += 1
+        if not all(seen):
+            raise ValueError(f"Shrub instance {seen.index(False)} is not referenced by a cluster")
+        return order
+
+    # Foliage.
+    def foliage_material(self, ordinal, materials):
+        """A material for a foliage descriptor's texture ordinal (0x5200 index): its texture, masked, double-sided."""
+        key = ("foliage", ordinal)
+        if key in materials.materials:
+            return materials.materials[key]
+        start, count, width = self.main.section(0x5200)
+        if ordinal >= count:
+            raise ValueError(f"Foliage texture index {ordinal} is outside the {count}-record texture table")
+        tex = start + ordinal * width
+        props = {"foliage_texture_index": ordinal, "texture_id": f"{tex:x}"}
+        # ASSUMPTION: cutoff 0.5 (Insomniac_Blender's masked alpha; the game's alpha reference is not known).
+        mat = {"name": f"Foliage_T{ordinal:04d}", "base_color": [1.0, 1.0, 1.0, 1.0], "alpha_mode": "CLIP",
+               "alpha_cutoff": 0.5, "double_sided": True, "properties": props}
+        image = materials.load(tex, False)
+        if image is None:
+            props["unsupported_format"] = self.level.textures[tex][2]
+        else:
+            mat["textures"] = [{"texture": image, "role": "base_color", "uv": 0, "name": "Diffuse",
+                                "source": {"texture_key": f"{tex:x}"}}]
+        self.scene["materials"].append(mat)
+        materials.materials[key] = len(self.scene["materials"]) - 1
+        return materials.materials[key]
+
+    def foliage_mesh(self, offset, materials):
+        d = self.main.data
+        vbase, _, vsize = self.level.vertices.section(0x9000)
+        ibase, _, isize = self.level.vertices.section(0x9100)
+        (ordinal,) = read(d, offset + 0x08)
+        (branch,) = read(d, offset + 0x18)
+        sprite, center, used = read(d, offset + 0x40, "3I")
+        lods = [read(d, offset + 0x20 + 8 * i, "IHH") for i in range(4)]
+        ranges = [read(d, offset + 0x50 + 8 * i, "HHf") for i in range(5)]
+        builder = neutral.MeshBuilder(f"Foliage_{offset:x}")
+        props = {"source": f"branch={branch} sprite={sprite} center={center} used_lods={used} texture={ordinal}",
+                 "branch_lods": " ".join(f"{i}:{n}" for i, n, _ in lods),
+                 "card_lods": " ".join(f"{b}-{e}@{t:.9g}" for b, e, t in ranges)}
+        material = None
+        if branch and sprite < branch:
+            raise ValueError(f"Foliage {offset:x}: sprite offset precedes branch data")
+        if branch and sprite > branch:
+            if (sprite - branch) % 0x14 or sprite > vsize:
+                raise ValueError(f"Foliage {offset:x}: bad branch vertex range")
+            lod = next(((i, n) for i, n, _ in lods if n), None)
+            if lod is not None:
+                index, n = lod
+                if index * 2 + n * 2 > isize or n % 3:
+                    raise ValueError(f"Foliage {offset:x}: bad branch index range")
+                indices = read(self.level.vertices.data, ibase + index * 2, f"{n}H")
+                vertices = (sprite - branch) // 0x14
+                if max(indices) >= vertices:
+                    raise ValueError(f"Foliage {offset:x}: branch index exceeds {vertices} vertices")
+                for j in range(vertices):
+                    x, y, z, _, u, v = read(self.level.vertices.data, vbase + branch + 0x14 * j, "6e")
+                    if not all(math.isfinite(c) for c in (x, y, z, u, v)):
+                        raise ValueError(f"Foliage {offset:x}: branch vertices are not finite")
+                    builder.vertex((x, y, z), (u, v))
+                material = self.foliage_material(ordinal, materials)
+                for k in range(0, n, 3):
+                    builder.triangle(*indices[k:k + 3], material, f"branch@{k}")
+                props["branch"] = f"lod indices {index}+{n}, {vertices} vertices"
+        if used:
+            begin, end, _ = ranges[0]
+            if begin != end:
+                if begin > end or begin % 4 or end % 4:
+                    raise ValueError(f"Foliage {offset:x}: card range [{begin}, {end}) is not quad-aligned")
+                if sprite + end * 8 > vsize or center + (end // 4) * 8 > vsize:
+                    raise ValueError(f"Foliage {offset:x}: card buffer overrun")
+                first = len(builder.positions)
+                material = self.foliage_material(ordinal, materials)
+                for q in range(begin // 4, end // 4):
+                    cx, cy, cz = read(self.level.vertices.data, vbase + center + 8 * q, "3e")
+                    for k in range(4):
+                        sx, sy, u, v = read(self.level.vertices.data, vbase + sprite + 8 * (4 * q + k), "4e")
+                        if not all(math.isfinite(c) for c in (cx, cy, cz, sx, sy, u, v)):
+                            raise ValueError(f"Foliage {offset:x}: card vertices are not finite")
+                        builder.vertex((cx + sx, cy + sy, cz), (u, v))
+                    a = first + 4 * (q - begin // 4)
+                    # Cards are expanded to two triangles each, as Insomniac_Blender does (not stored indices).
+                    builder.triangle(a, a + 1, a + 2, material, f"card{q}a")
+                    builder.triangle(a + 3, a, a + 2, material, f"card{q}b")
+                props["cards"] = f"LOD 0 corners {begin}-{end}: centre + (size x, size y, 0), two triangles per card"
+        if builder.degenerate:
+            props["degenerate"] = builder.degenerate_text()
+        return self.add_mesh(builder, props)
+
+    def foliage(self, materials):
+        """Foliage meshes and placements; returns the number of placements."""
+        models = stride(self.main, FOLIAGE, 0xB0, "Foliage")
+        rows = stride(self.main, FOLIAGE_PLACEMENTS, 0xE0, "Foliage placement")
+        if rows is None:
+            return 0
+        known = {models[0] + 0xB0 * i for i in range(models[1])} if models else set()
+        meshes = {}
+        for i in range(rows[1]):
+            at = rows[0] + 0xE0 * i
+            (model,) = read(self.main.data, at + 0xC4)
+            if model not in known:
+                raise ValueError(f"Foliage placement {i} references unknown descriptor {model:x}")
+            if model not in meshes:
+                meshes[model] = self.foliage_mesh(model, materials)
+            raw = read(self.main.data, at, "16f")
+            obj = {"name": f"Foliage_0_{i:05d}", "parent": 0, "properties": {
+                "rc_group": "Foliage", "source_index": i, "model_id": f"{model:x}", "source_offset": at,
+                "source_matrix": neutral.floats(raw), "source_matrix_hex": neutral.hexbytes(self.main.data[at:at + 64])}}
+            neutral.place(obj, neutral.affine(neutral.rows_from_row_vector(raw)))
+            self.place(obj, meshes[model])
+        return rows[1]
+
+    def vegetation(self, materials):
+        """Shrubs and Foliage with their placements, counted on the root."""
+        self.materials = materials
+        self.props["rc_count_shrub"] = self.shrubs(materials)
+        self.props["rc_count_foliage"] = self.foliage(materials)
