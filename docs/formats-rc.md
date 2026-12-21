@@ -104,6 +104,25 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \
 - **Textures:** DXT (formats 6, 7, 8) as DDS; swizzled ARGB8, RGB565, ARGB4444 and two-channel 8-bit (5, 4, 3, 11)
   unswizzled to PNG. Named `T_<id as 8 hex digits>_color` or `_data` (files prefixed with the source tag).
 
+- **Tools of Destruction additions** (`tod_level.py`, ported from Insomniac_Blender):
+  - **Baked lightmaps.** The 0x5400 pool holds 0x20-byte texture descriptors of baked light colour (format word
+    +0x06: GCM byte in the high byte, location in the low two bits, 1 = textures.dat). A Tie placement's u16 at +0x5A
+    and a UFrag's at +0x4E index it (0xFFFF: unlit); the object records `lightmap_index` (and a Tie its raw +0x60
+    `lightmap_scale`, unproven and not applied). Each pool entry used is decoded once into `texture_dir` as
+    `LM_<index>` (DXT as DDS, ARGB8/RGB565/ARGB4444/G8B8 as PNG, swizzled or linear) and listed in the scene's
+    textures; the object names it in `lightmap_texture` (`TODO(schema): lightmaps`: no per-object texture binding, so
+    nothing composites it). An entry that is not in textures.dat or not decodable is recorded on the root
+    (`lightmap.<i>.not_local`, `.unsupported_format`), with its 32-byte `entry` and `format`.
+  - **Lightmap UVs** become the mesh's UV layer 1 (v flipped like layer 0): a UFrag's half2 at vertex +0x0C; a Tie
+    mesh's half2 stream after the Tie's vertex block (header +0x14 plus the largest (first + count) x 0x14 of its
+    meshes, plus the mesh's +0x06 index x 4), present when the mesh's +0x0E byte is set. As in Insomniac_Blender,
+    a stream outside -0.01..1.01 or not finite is not used (`lightmap_uv_rejected`); parts without one get (0, 0).
+    `lightmap_uv_parts` lists the Tie parts that have it.
+  - **Animated UVs** (0x5C00: three counts, then 0x40-byte UFrag, Tie and Moby records): a UFrag's or Tie mesh
+    part's record is kept raw in the mesh's `uv_animation` (scroll per second, rotation per 60 Hz frame, applied as
+    -angle, and the record offset). Nothing animates it yet (the schema has no UV animation).
+  - **UFrag ids:** the row's u64 at +0x00 as `ufrag_id`.
+
 ### `rc.actor`, later profiles
 
 - **Which models:** by default the Moby models the level's cinematics name (their 0x17400 actor rows), as rc-blender
@@ -188,7 +207,7 @@ player's own `DEBUG.DAT` files, given as options.
 | Moby models, skeletons, weights | All bangles; 0x14/0x1C vertices; palettes | `rc.actor`: the default segment mask, raw weights | Unchanged |
 | Inline Moby animations | 0x3A headers, controls, 16- and 8-bit tracks; ToD rules (8-bit << 2, 16-byte strides, pair frames) | None | Ported: `rc.actor` (`tod_animations.py`) |
 | Ties | 0x3400 headers, 0x40 meshes, shader at +0x28 | Same | Unchanged |
-| UFrag terrain, Tie placements | 0x6200, 0x9240 | Same (positions / 256, row-vector matrices) | Gaps to port: lightmap indices and UVs, UV animations, UFrag ids |
+| UFrag terrain, Tie placements | 0x6200, 0x9240 | Same (positions / 256, row-vector matrices) | Gaps ported (`tod_level.py`): lightmap indices and UVs, UV animations, UFrag ids |
 | Shrubs | 0xB100 descriptors, 0x9540 clusters | None | To port |
 | Foliage | 0xA200 descriptors (branches and sprite cards), 0x9340 placements | None | To port |
 | Gameplay Moby placements, class names | `gameplay.dat` 0x7340; class block 0x25200; `kVTGenEnums` in the game-wide `DEBUG.DAT` | None | To port |
@@ -196,8 +215,8 @@ player's own `DEBUG.DAT` files, given as options.
 | `DEBUG.DAT` names | Prototype, instance and shader names from the level's `DEBUG.DAT` | None | To port, from the player's file given as an option |
 | Materials | Render modes; Tie use bits, reflection tint, parallax, detail tiling; normal and packed channels | Render modes as here; slots; the 128-byte record raw | Gaps to port: the decoded shader constants; texture format 1 (B8) |
 | Streamed high-res mips | 0x9800 + `texstream.dat`, dimensions doubled | Same | Unchanged |
-| Baked lightmaps | 0x5400 pool; Tie +0x5A and UV stream; UFrag +0x4E and vertex +0x0C | None | To port (indices, UVs, pool textures) |
-| Animated UVs | 0x5C00 | None | To port (raw, with the meshes) |
+| Baked lightmaps | 0x5400 pool; Tie +0x5A and UV stream; UFrag +0x4E and vertex +0x0C | None | Ported: indices, UV layer 1, pool textures written and named (not composited) |
+| Animated UVs | 0x5C00 | None | Ported: raw, in the meshes' properties |
 | Level lights, fog, bloom | 0x7100, 0x8B00 | None | To port (raw, on the root: the schema has no lights) |
 | Environment cubemaps, sky | 0x5920 / 0x9650; 0x8150-0x8170 | None | Not yet |
 | Collision | `collision.dat` records and quantised prototypes; `kMaterialID` names | None | To port if time allows |
@@ -249,6 +268,9 @@ level; every placed object is its child), because the schema's textures have no 
 | later root | `texture.<tex>.format`, `.streamed_mip` | source format code; whether the companion's larger mip was used |
 | later Tie object | `rc_group`, `zone_id`, `source_index`, `model_id`, `source_offset`, `source_matrix`, `source_matrix_hex` | zone uid (hex), placement index, Tie uid (hex), row offset in the zone, 16 floats, the 64 bytes as hex |
 | later Terrain object | `rc_group`, `zone_id`, `source_index`, `source_offset` | zone, row index, row offset |
+| tods Tie / Terrain object | `lightmap_index`, `lightmap_texture`, `lightmap_scale` (Tie), `ufrag_id` (Terrain) | baked lightmap pool index and its texture, the Tie's raw +0x60 scale, the UFrag's u64 id |
+| tods mesh | `lightmap_uv`, `lightmap_uv_parts`, `lightmap_uv_rejected`, `uv_animation` | UV layer 1 source, Tie parts with lightmap UVs or with an implausible stream, raw UV animation records |
+| tods root | `lightmap.<i>.entry`, `.format`, `.not_local`, `.unsupported_format`, `.missing` | pool entries used: the 32 bytes, GCM format byte, and why one has no texture |
 | actor root | `rc_skin_weights`, `actor.<uid>.skipped`, `actor.<uid>.missing`, `rc_count_actor` | weight convention, models not read and why |
 | actor armature | `source_actor_id`, `source_offset`, `rc_skeleton_offset` | uid (16 hex digits) or row, model and skeleton offsets |
 | actor armature | `rc_bone_flags`, `rc_bind_matrices` | per bone flags (bit 0: no scale inheritance), all bind matrices as stored |
@@ -369,7 +391,9 @@ writer. No binary blob is copied from anywhere.
   checked as pose values, the untouched rotation from the control's reference) and an 8-bit clip (base + delta << 2
   with 16-bit wrapping). Must-fail controls: a track mask with a bad marker (that clip skipped and recorded), an
   animation count without a table (the actor skipped), `animations=on` for another profile, the mask, wrap, shift and
-  pair rules on their own.
+  pair rules on their own. Lightmaps and UV animations: a Tie with a lightmap-UV stream, a lit and an unlit placement,
+  a UFrag with a main-memory pool entry, a 2x2 ARGB8 pool texture, a UFrag and a Tie UV animation. Must-fail
+  controls: an out-of-range stream (rejected, one UV layer), a Moby tag in the Tie block, a pool stride of 0x10.
 - `test_rc_hd_actors.py`: resident models in an rc1 and a dlhd engine (a three-bone chain with a degenerate triangle,
   a special texture id, a vertex with no weight and one whose weights sum to 100 with a first weight of 0, checked as
   raw byte/255 and listed in `w0_zero_vertices`; a rigid model; a model weighting a bone past the count), a

@@ -122,6 +122,52 @@ def tods_vertices(extra_vertices=b"", extra_index=b""):
     return data
 
 
+# Level geometry after the Moby data in vertices.dat: a Tie (4 x 20 bytes at 84), its lightmap-UV stream (at 164),
+# a UFrag (3 x 24 bytes at 180). Indices (u16 units): the Moby's 3, the Tie's 12 at 3, the UFrag's 3 at 15.
+LIGHTMAP_UVS = ((0.0, 0.0), (0.5, 0.0), (0.5, 0.5), (0.0, 0.5))
+
+
+def level_vertices(stream=LIGHTMAP_UVS):
+    from test_rc_later_level import TIE_INDEX, tie_vertices
+    terrain = b"".join(pack("4h2e2e8x", x, 0, z, 0, u, v, u / 2, v / 2)
+                       for x, z, u, v in ((0, 0, 0.0, 0.5), (512, 0, 0.5, 0.5), (0, 512, 0.0, 0.0)))
+    uvs = b"".join(pack("2e", *uv) for uv in stream)
+    return tods_vertices(tie_vertices() + uvs + terrain, pack("12H", *TIE_INDEX) + pack("3H", 0, 1, 2))
+
+
+def level_sections(uv_tag=0x0000, pool_stride=0x20):
+    def sections(at):
+        tie = pack("I11xB4xI8x3f", at(0x3410), 1, 84, 1.0, 1.0, 1.0) + bytes(84)
+        mesh = bytearray(64)
+        struct.pack_into(">IHHH", mesh, 0, 3, 0, 0, 4)                     # index 3, first 0, stream 0, nv 4
+        struct.pack_into(">B", mesh, 0x0E, 1)                               # lightmap-UV stream present
+        struct.pack_into(">I", mesh, 0x10, 12)
+        struct.pack_into(">H", mesh, 0x28, 0)                               # shader 0
+
+        def placement(t, lightmap):
+            row = bytearray(0x80)
+            row[:64] = pack("16f", 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, *t, 1)
+            struct.pack_into(">I", row, 0x50, at(0x3400))
+            struct.pack_into(">H", row, 0x5A, lightmap)
+            struct.pack_into(">f", row, 0x60, 0.75)
+            return bytes(row)
+
+        ufrag = bytearray(0x80)
+        struct.pack_into(">Q", ufrag, 0, 0x1122334455667788)
+        struct.pack_into(">IIHHHHH", ufrag, 0x40, 15, 180, 3, 3, 0, 1, 0)     # lightmap 1 at +0x4E, shader 0
+        struct.pack_into(">3f", ufrag, 0x60, 256, 0, 0)
+        pool = (pack("IHH16xHH4x", 16, 1, 0x8501, 2, 2)                    # swizzled A8R8G8B8, LOCAL
+                + pack("IHH16xHH4x", 0, 1, 0x8602, 4, 4))                  # location 2: main memory
+        anims = pack("3I20x", 1, 1, 0)
+        anims += pack("HHHxxI4x3f", 0x1000, 4, 0, 0, 0.25, 0.0, 0.01) + bytes(36)
+        anims += pack("HHHxxI4x3f", uv_tag, 4, 0, 0, 0.0, 0.5, 0.0) + bytes(36)
+        return [(0x3400, tie, 1, 0x80), (0x3410, bytes(mesh), 1, 64),
+                (0x9240, placement((10, 0, 0), 0) + placement((0, 0, 10), 0xFFFF), 2, 0x80),
+                (0x6200, bytes(ufrag), 1, 0x80), (0x5400, pool[:pool_stride * 2], 2, pool_stride),
+                (0x5C00, anims, 1, len(anims))]
+    return sections
+
+
 class TodsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -133,6 +179,10 @@ class TodsTest(unittest.TestCase):
     def cache(self, main, vertices=None, more=()):
         fx.psarc(self.path, [("l/main.dat", main), ("l/vertices.dat", vertices or tods_vertices()),
                              ("l/textures.dat", textures_dat())] + list(more))
+
+    def level(self, **options):
+        return rc.read_level(self.path, {"game": "tods", "texture_dir": os.path.join(self.tmp.name, "tex"),
+                                         **options})
 
     def actors(self, **options):
         return rc.read_actor(self.path, {"game": "tods", "actors": "all",
@@ -208,6 +258,53 @@ class TodsAnimationTest(TodsTest):
         self.assertEqual(tod_animations.effective(head)[0]["frames"], 2)
         # Without the pair rule (an 8-bit track present), every stored record is a frame.
         self.assertEqual(tod_animations.effective({**head, "t8": 1})[0]["frames"], 4)
+
+
+class TodsLightmapTest(TodsTest):
+    def test_lightmaps_and_uv_animations(self):
+        self.cache(tods_main(extra=level_sections()), level_vertices())
+        scene = self.level()
+        schema.validate(scene)
+        objects = {o["name"]: o for o in scene["objects"]}
+        lit, unlit = objects["Tie_0_00000"]["properties"], objects["Tie_0_00001"]["properties"]
+        self.assertEqual((lit["lightmap_index"], lit["lightmap_scale"], lit["lightmap_texture"]), (0, 0.75, "LM_0000"))
+        self.assertNotIn("lightmap_index", unlit)
+        textures = {t["name"]: t for t in scene["textures"]}
+        self.assertTrue(textures["LM_0000"]["path"].endswith("_LM_0000.png"))
+        tie = scene["meshes"][objects["Tie_0_00000"]["mesh"]]
+        self.assertEqual(len(tie["uvs"]), 2)
+        self.assertEqual(tie["uvs"][1], [[0.0, 1.0], [0.5, 1.0], [0.5, 0.5], [0.0, 0.5]])    # v flipped
+        self.assertEqual(tie["properties"]["lightmap_uv_parts"], "0")
+        self.assertIn("scroll_v=0.5", tie["properties"]["uv_animation"])
+        terrain = objects["Terrain_0_00000"]
+        self.assertEqual(terrain["properties"]["ufrag_id"], "1122334455667788")
+        self.assertEqual(terrain["properties"]["lightmap_index"], 1)
+        self.assertNotIn("lightmap_texture", terrain["properties"])
+        root = scene["objects"][0]["properties"]
+        self.assertIs(root["lightmap.1.not_local"], True)
+        mesh = scene["meshes"][terrain["mesh"]]
+        self.assertEqual(mesh["uvs"][1][1], [0.25, 0.75])                    # vertex +0x0C: (0.25, 0.25)
+        # 0.01 rad per 60 Hz frame as stored (float32), applied as a rotation by -angle.
+        self.assertIn("scroll_u=0.25 scroll_v=0 rotation_per_frame=0.00999999978", mesh["properties"]["uv_animation"])
+
+    # Must-fail controls.
+    def test_implausible_lightmap_stream_is_rejected(self):
+        self.cache(tods_main(extra=level_sections()), level_vertices(((0.0, 0.0), (2.0, 0.0), (0.5, 0.5), (0, 0))))
+        scene = self.level()
+        objects = {o["name"]: o for o in scene["objects"]}
+        tie = scene["meshes"][objects["Tie_0_00000"]["mesh"]]
+        self.assertEqual(len(tie["uvs"]), 1)
+        self.assertEqual(tie["properties"]["lightmap_uv_rejected"], "0")
+
+    def test_uv_animation_tag_outside_its_block_fails(self):
+        self.cache(tods_main(extra=level_sections(uv_tag=0x2000)), level_vertices())
+        with self.assertRaisesRegex(ValueError, "tag"):
+            self.level()
+
+    def test_lightmap_stride_fails(self):
+        self.cache(tods_main(extra=level_sections(pool_stride=0x10)), level_vertices())
+        with self.assertRaisesRegex(ValueError, "stride"):
+            self.level()
 
 
 if __name__ == "__main__":

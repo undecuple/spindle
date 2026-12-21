@@ -268,15 +268,24 @@ def later_level(path, options):
         "rc_companion": level.companion or "", "rc_texture_dir": str(folder.path)}}
     scene["objects"].append(root)
     materials = LaterMaterials(scene, root, folder, level)
+    tod = None
+    if game == "tods":
+        # Tools of Destruction parts ported from Insomniac_Blender (tod_level.py).
+        from .tod_level import TodLevel
+        tod = TodLevel(level, scene, root, folder)
     ties = {}
     counts = {"Tie": 0, "Terrain": 0}
-    def add_mesh(name, parts):
+
+    def add_mesh(name, parts, extra=None):
         """Index of the new schema mesh, or None when every triangle is degenerate (recorded as no_faces).
 
         As in the HD reader, the placed objects of a mesh with no faces stay as empties with rc_no_faces.
+        extra(mesh or None, props) adds reader-specific values before the properties are placed.
         """
         builder, props = mesh_from_parts(name, parts, materials.get)
         mesh = builder.build()
+        if extra:
+            extra(mesh, props)
         neutral.mesh_properties(root, name, mesh, props)
         if mesh is None:
             return None
@@ -292,21 +301,24 @@ def later_level(path, options):
 
     for zone, index, uid, raw, row in level.placements():
         if uid not in ties:
-            ties[uid] = add_mesh(f"Tie_{uid:x}", level.tie(uid))
+            ties[uid] = add_mesh(f"Tie_{uid:x}", level.tie(uid),
+                                 (lambda mesh, props, uid=uid: tod.tie_mesh(mesh, props, uid)) if tod else None)
         obj = attach({"name": f"Tie_{zone:x}_{index:05d}", "parent": 0, "properties": {
             "rc_group": "Tie", "zone_id": f"{zone:x}", "source_index": index, "model_id": f"{uid:x}",
             "source_offset": row, "source_matrix": neutral.floats(raw),
             "source_matrix_hex": neutral.hexbytes(read(level.zones[zone].data, row, "64s")[0])}}, ties[uid])
         neutral.place(obj, neutral.affine(neutral.rows_from_row_vector(raw)))
+        if tod:
+            tod.tie_object(obj, row)
         scene["objects"].append(obj)
         counts["Tie"] += 1
     for zone, index, pos, row, piece in level.terrain():
         name = f"Terrain_{zone:x}_{index}"
-        mesh_index = add_mesh(name, [piece])
-        scene["objects"].append(attach({"name": f"Terrain_{zone:x}_{index:05d}", "parent": 0,
-                                        "translation": list(pos), "properties": {
-                                            "rc_group": "Terrain", "zone_id": f"{zone:x}", "source_index": index,
-                                            "source_offset": row}}, mesh_index))
+        obj = {"name": f"Terrain_{zone:x}_{index:05d}", "parent": 0, "translation": list(pos), "properties": {
+            "rc_group": "Terrain", "zone_id": f"{zone:x}", "source_index": index, "source_offset": row}}
+        mesh_index = add_mesh(name, [piece], (lambda mesh, props, obj=obj, index=index, row=row:
+                                              tod.terrain(obj, mesh, props, index, row)) if tod else None)
+        scene["objects"].append(attach(obj, mesh_index))
         counts["Terrain"] += 1
     if len(scene["objects"]) == 1:
         raise ValueError("Level has no supported geometry")
