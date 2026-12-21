@@ -9,7 +9,8 @@ in this order (--list prints their names):
 2. Each headless Blender suite tests/blender_<name>.py, as the flake's check <name>: blender -b --factory-startup
    --python-exit-code 1 -P tests/blender_<name>.py -- OUT/<name>, with a private HOME.
 3. Each script suites.json lists, as the flake's check of the same name: kz3-cli runs tests/kz3_cli.sh OUT/kz3-cli
-   (Linux and macOS; it needs bash).
+   (Linux and macOS; it needs bash), and godot-import runs tests/godot_import.py OUT/godot-import (it needs Godot 4:
+   $SPINDLE_GODOT or godot on PATH).
 A step whose needs are missing here (bash, Godot, network, game files) is skipped with the reason. When a Blender
 suite or a script exported glTF (outside any "refusals" folder), every file must pass the Khronos glTF validator.
 

@@ -9,6 +9,9 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       blender = pkgs.blender;
+      # Godot 4.7, test-only: the inventory's godot-import step imports the exported scenes headless and checks what
+      # Godot made of them. The same nixpkgs pin as godot-port-tools, so the ports build with this Godot too.
+      godot = pkgs.godot_4;
       root = ../.;
       lib = nixpkgs.lib;
       # The Khronos glTF validator (Apache-2.0), test-only: every suite's exported .glb and .gltf must pass it.
@@ -26,7 +29,7 @@
       # (through tests/suites.py; tests/test_suites.py fails when they differ). Every headless Blender suite,
       # tests/blender_<name>.py, is its own check "<name>": the core round trip (roundtrip), the shared tools (tools)
       # and each title's readers (for example rc). Each script the inventory lists is a check of its own name
-      # (kz3-cli) when the build sandbox has what it needs. A new suite is picked up without editing this file.
+      # (kz3-cli, godot-import) when the build sandbox has what it needs. A new suite is picked up without editing this file.
       inventory = builtins.fromJSON (builtins.readFile (root + "/tests/suites.json"));
       rule = inventory.blender;
       suiteFiles = lib.filter (name: lib.hasPrefix rule.prefix name && lib.hasSuffix rule.suffix name)
@@ -54,12 +57,12 @@
       scripts = lib.listToAttrs (map (script: {
         name = script.name;
         value = pkgs.runCommand "spindle-${script.name}"
-          { nativeBuildInputs = [ blender pkgs.bash pkgs.python3 pkgs.nodejs ]; } ''
+          { nativeBuildInputs = [ blender pkgs.bash pkgs.python3 pkgs.nodejs godot ]; } ''
           cp -r ${root}/spindle ${root}/tests .
           chmod -R u+w .
           export HOME=$TMPDIR
           mkdir -p $TMPDIR/out
-          bash tests/${script.file} $TMPDIR/out
+          ${if lib.hasSuffix ".sh" script.file then "bash" else "python3"} tests/${script.file} $TMPDIR/out
           ${validate}
           touch $out
         '';
@@ -79,9 +82,9 @@
         '';
       } // suites // scripts;
     in {
-      packages.${system} = { inherit blender; gltf-validator = gltfValidator; default = blender; };
+      packages.${system} = { inherit blender godot; gltf-validator = gltfValidator; default = blender; };
       devShells.${system}.default = pkgs.mkShellNoCC {
-        packages = [ blender pkgs.python3 pkgs.nodejs ];
+        packages = [ blender pkgs.python3 pkgs.nodejs godot ];
         SPINDLE_BLENDER_VERSION = blender.version;
         SPINDLE_GLTF_VALIDATOR = gltfValidator;
       };

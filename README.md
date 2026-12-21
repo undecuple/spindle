@@ -176,6 +176,13 @@ prints the steps. Among the Blender suites:
 - the shared tools;
 - the Ratchet & Clank readers on their synthetic fixtures.
 
+The `godot-import` step (needs Godot 4: the Nix shell's pinned 4.7, `$SPINDLE_GODOT` or `godot` on `PATH`) exports
+synthetic scenes and imports them into a throwaway project with a headless Godot. It checks what the glTF validator
+can't: that shared meshes stay one Mesh resource, that custom properties arrive as node metadata, that a skinned
+mesh keeps its skin and skeleton, that each clip lasts as long as its source keys at any frame rate, and that the
+colour sidecar sits beside the GLB. It checks clip lengths only: whether Godot's import keeps every intermediate key
+of a fast clip depends on the port's import settings and is checked on the Loom side.
+
 | Path | Contents |
 |---|---|
 | `spindle/core/` | Schema, reader registry, scene builder, Godot export, CLI, UI |
