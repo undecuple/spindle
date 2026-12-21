@@ -144,6 +144,16 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- \
     0.5 (ASSUMPTION: no game alpha reference is known) and double-sided. Placements are 0xE0-byte rows of 0x9340: a
     row-vector matrix at +0x00 and the descriptor pointer at +0xC4 (an unknown descriptor is an error). Objects are
     `Foliage_0_<n>` with the matrix kept as for Ties.
+  - **Shader constants** (`shader_constants`): besides the raw record, tods materials record the Tie use bits
+    (+0x10: 0x01 parallax, 0x02 packed, 0x04 cube reflection, 0x08 normal map, 0x10 detail map) as `tod_use_bits`,
+    the control bytes +0x12..+0x13, constant group 1 (+0x30), the reflection tint (+0x40), the parallax scale and
+    bias (+0x50, +0x54) and the detail tiling (+0x58, also the `Detail` slot's `source.uv_tiling`). They follow
+    ReLunacy's reading as Insomniac_Blender records them; none is composited (the detail and parallax graphs are not
+    verified). The render modes are read as before; they agree with Insomniac_Blender's table (0 opaque, 1/3/6
+    blend, 2 additive, 4/5 clip).
+  - **Texture format 1 (B8)**, one 8-bit channel, swizzled, is written as a grey PNG with full alpha (ASSUMPTION:
+    a plain value, as Insomniac_Blender decodes it). Read for tods only; code 3 already keeps alpha in the high
+    nibble and code 4 is RGB565, the corrections Insomniac_Blender notes.
   - **Gameplay Mobys.** When the cache holds `gameplay.dat`, each 0x48-byte row of its 0x7340 section becomes an
     empty `Moby_0_<n>` (the models are `rc.actor`'s; `moby_index` is the 0xD100 row, `rc.actor`'s `id`): position
     +0x18, ZYX Euler rotation +0x24 (radians, Rz Ry Rx), uniform scale +0x30, Moby index +0x3C. ASSUMPTION (from
@@ -255,7 +265,7 @@ player's own `DEBUG.DAT` files, given as options.
 | Gameplay Moby placements, class names | `gameplay.dat` 0x7340; class block 0x25200; `kVTGenEnums` in the game-wide `DEBUG.DAT` | None | Ported (`tod_level.py`, `tod_names.py`): empties with class numbers, names from the player's file |
 | Gameplay context | Paths, volumes, Clues, controllers, pods, areas, scents | None | Not yet (lower priority) |
 | `DEBUG.DAT` names | Prototype, instance and shader names from the level's `DEBUG.DAT` | None | Ported (`tod_names.py`): from the player's file given as `debug_dat` |
-| Materials | Render modes; Tie use bits, reflection tint, parallax, detail tiling; normal and packed channels | Render modes as here; slots; the 128-byte record raw | Gaps to port: the decoded shader constants; texture format 1 (B8) |
+| Materials | Render modes; Tie use bits, reflection tint, parallax, detail tiling; normal and packed channels | Render modes as here; slots; the 128-byte record raw | Gaps ported: the decoded shader constants (`tod_level.py`); texture format 1 (B8) |
 | Streamed high-res mips | 0x9800 + `texstream.dat`, dimensions doubled | Same | Unchanged |
 | Baked lightmaps | 0x5400 pool; Tie +0x5A and UV stream; UFrag +0x4E and vertex +0x0C | None | Ported: indices, UV layer 1, pool textures written and named (not composited) |
 | Animated UVs | 0x5C00 | None | Ported: raw, in the meshes' properties |
@@ -303,6 +313,7 @@ level; every placed object is its child), because the schema's textures have no 
 | later root | `placement_sha256`, `meters_per_unit`, `source_axes`, `rc_companion` | digest of main.dat/zones.dat, units, axes, companion archive name |
 | later material | `shader_id`, `render_mode`, `shader_flags`, `program_id` | shader uid, raw mode and flags bytes, six-slot program id |
 | later material | `source_shader_record` | the 128-byte shader record, hex |
+| tods material | `tod_use_bits`, `tod_control_bytes`, `tod_constants_1`, `tod_reflection_tint`, `tod_parallax_scale`, `tod_parallax_bias`, `tod_detail_tiling` | decoded shader constants (recorded, not composited) |
 | later material | `texture_id`, `normal_id`, ... `effect_b_id` | texture key per slot (hex) or `none` |
 | later texture slot `source` | `slot`, `texture_key` | binding index (0 Diffuse to 5 Effect B), texture key (hex) |
 | later texture slot `source` | `normal_encoding` (Normal), `roughness_from` (Packed) | see above |
@@ -449,7 +460,8 @@ writer. No binary blob is copied from anywhere.
   and above the clusters' ranges, a foliage placement pointing outside the descriptors. Names and gameplay
   Mobys: a synthetic level DEBUG.DAT, game-wide DEBUG.DAT and gameplay.dat (class block, ZYX rotation, metres to
   yards, a null class pointer). Must-fail controls: a table with fewer names than records (not used, recorded), a
-  class block of the wrong IGHW version (recorded), a class row that is not dense, a `debug_dat` that is not a file.
+  class block of the wrong IGHW version (recorded), a class row that is not dense, a `debug_dat` that is not a file. Materials: the
+  shader constants of a crafted record, B8 texels. Must-fail control: B8 in another profile stays unsupported.
 - `test_rc_hd_actors.py`: resident models in an rc1 and a dlhd engine (a three-bone chain with a degenerate triangle,
   a special texture id, a vertex with no weight and one whose weights sum to 100 with a first weight of 0, checked as
   raw byte/255 and listed in `w0_zero_vertices`; a rigid model; a model weighting a bone past the count), a

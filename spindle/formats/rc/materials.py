@@ -68,6 +68,10 @@ class LaterMaterials:
         props["source_shader_record"] = neutral.hexbytes(shader.data[offset_p:offset_p + 128])
         if offset == 32:
             props["program_id"] = f"{read(shader.data, offset_p + 72, 'Q')[0]:016x}"
+        if self.level.game == "tods":
+            # Decoded shader constants, ported from Insomniac_Blender (tod_level.py); recorded, not composited.
+            from .tod_level import shader_constants
+            props.update(shader_constants(shader.data, offset_p))
         maps, sources = {}, {}
         for i, tex in enumerate(slots):
             key = role_key(i)
@@ -101,6 +105,8 @@ class LaterMaterials:
             x = "alpha" if self.level.textures[slots[1]][2] == 8 else "red"
             sources[1]["normal_encoding"] = (f"tangent normal: x = {x}, y = 1 - green, "
                                              "z = 0.5 + sqrt(max(0, 0.25 - (x - 0.5)^2 - (green - 0.5)^2))")
+        if 3 in maps and "tod_detail_tiling" in props:
+            sources[3]["uv_tiling"] = props["tod_detail_tiling"]
         if 2 in maps and flags & 4 and offset == 32:
             # TODO(schema): roughness texture. The four later profiles with six slots use packed red as gloss.
             sources[2]["roughness_from"] = "1 - packed red"

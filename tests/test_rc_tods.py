@@ -17,7 +17,7 @@ from rc_fixtures import pack  # noqa: E402
 from test_rc_later_level import shader_record, textures_dat  # noqa: E402
 from spindle.core import schema  # noqa: E402
 from spindle.formats import rc  # noqa: E402
-from spindle.formats.rc import tod_animations  # noqa: E402
+from spindle.formats.rc import tod_animations, tod_level  # noqa: E402
 
 VERTEX = 0x80000000            # Moby stream pointers: high bit = vertices.dat section
 
@@ -471,6 +471,41 @@ class TodsNamesTest(TodsTest):
         self.cache(tods_main(extra=level_sections()), level_vertices())
         with self.assertRaisesRegex(ValueError, "debug_dat"):
             self.level(debug_dat=os.path.join(self.tmp.name, "absent.dat"))
+
+
+class TodsMaterialTest(TodsTest):
+    def test_shader_constants(self):
+        record = bytearray(0x80)
+        struct.pack_into(">BBH", record, 0x10, 0x19, 4, 0x0102)
+        struct.pack_into(">4f4f3f", record, 0x30, 1, 2, 3, 4, 0.5, 0.25, 1, 0, 0.02, -0.01, 12.0)
+        props = tod_level.shader_constants(bytes(record), 0)
+        self.assertEqual(props["tod_use_bits"], "parallax normal_map detail_map")
+        self.assertEqual(props["tod_control_bytes"], "0102")
+        self.assertEqual(props["tod_reflection_tint"], "0.5 0.25 1 0")
+        self.assertEqual(props["tod_detail_tiling"], 12.0)
+        self.assertEqual(tod_level.shader_constants(bytes(0x80), 0)["tod_use_bits"], "none")
+
+    def test_level_materials_carry_them(self):
+        self.cache(tods_main(extra=level_sections()), level_vertices())
+        scene = self.level()
+        props = {m["name"]: m for m in scene["materials"]}["Shader_00000000"]["properties"]
+        self.assertEqual((props["tod_use_bits"], props["tod_parallax_scale"]), ("none", 0.0))
+
+    def test_b8_texture(self):
+        from spindle.formats.rc import textures
+        self.assertEqual(textures.swizzled_rgba(bytes([10, 20, 30, 40]), 0, 1, 2, 2),
+                         bytes([10, 10, 10, 255, 20, 20, 20, 255, 30, 30, 30, 255, 40, 40, 40, 255]))
+
+    # Must-fail control: B8 is read for tods only; another profile keeps it unsupported.
+    def test_b8_only_for_tods(self):
+        from spindle.formats.rc import ighw
+        level = ighw.Level.__new__(ighw.Level)
+        level.textures, level.high, level.pixels = {0: (0, 16, 1, 4, 4)}, {}, bytes(16)
+        for game, kind in (("tods", "png"), ("a4o", None)):
+            with self.subTest(game=game):
+                level.game = game
+                result = level.image(0)
+                self.assertEqual(result[0] if result else None, kind)
 
 
 class TodsLightmapTest(TodsTest):

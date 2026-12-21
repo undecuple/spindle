@@ -45,13 +45,14 @@ def morton_offsets(length, other, axis):
 def swizzled_rgba(pixels, off, fmt, w, h):
     """Unswizzle PS3 Morton-ordered texels to top-origin RGBA8 rows.
 
-    fmt (later-game codes): 5 ARGB8, 11 two-channel 8-bit (R, G), 4 RGB565, 3 ARGB4444.
+    fmt (later-game codes): 5 ARGB8, 11 two-channel 8-bit (R, G), 4 RGB565, 3 ARGB4444, 1 one-channel 8-bit (B8,
+    written as grey with full alpha; ASSUMPTION: the channel is a plain value, as Insomniac_Blender's R8 decode).
     """
     if w * h > 16777216 or w & (w - 1) or h & (h - 1) or w < 1 or h < 1:
         raise ValueError("Unsupported swizzled dimensions")
-    if fmt not in (3, 4, 5, 11):
+    if fmt not in (1, 3, 4, 5, 11):
         raise ValueError(f"Unsupported swizzled format {fmt}")
-    size = 4 if fmt == 5 else 2
+    size = 4 if fmt == 5 else 1 if fmt == 1 else 2
     if off + w * h * size > len(pixels):
         raise ValueError("Bad texture extent")
     out = bytearray()
@@ -61,6 +62,9 @@ def swizzled_rgba(pixels, off, fmt, w, h):
             i = off + (x | y) * size
             if fmt == 5:
                 a, r, g, b = pixels[i:i + 4]
+            elif fmt == 1:
+                r = g = b = pixels[i]
+                a = 255
             elif fmt == 11:
                 r, g = pixels[i:i + 2]
                 a, b = 255, 0

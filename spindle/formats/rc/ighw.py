@@ -147,15 +147,16 @@ class Level:
                 self.textures[uid & 0xFFFFFFFF] = (offset, size, fmt, 1 << x, 1 << y)
 
     def image(self, texture):
-        """("dds", bytes) for DXT formats 6-8, ("png", bytes) for swizzled 3, 4, 5 and 11, or None."""
+        """("dds", bytes) for DXT formats 6-8, ("png", bytes) for swizzled 1, 3, 4, 5 and 11, or None."""
         off, size, fmt, w, h = self.textures[texture]
-        if fmt not in (3, 4, 5, 6, 7, 8, 11):
+        # Code 1 (B8) is known from Tools of Destruction (Insomniac_Blender); the other profiles keep rc-blender's set.
+        if fmt not in (1, 3, 4, 5, 6, 7, 8, 11) or (fmt == 1 and self.game != "tods"):
             return None
 
         # Later games often keep the largest mip in the companion archive.
         def byte_count():
-            if fmt in (3, 4, 5, 11):
-                return w * h * (4 if fmt == 5 else 2)
+            if fmt in (1, 3, 4, 5, 11):
+                return w * h * (4 if fmt == 5 else 1 if fmt == 1 else 2)
             return ((w + 3) // 4) * ((h + 3) // 4) * (8 if fmt == 6 else 16)
 
         pixels = self.pixels
@@ -174,7 +175,7 @@ class Level:
             w, h = max(1, w // 2), max(1, h // 2)
         if byte_count() > size:
             return None
-        if fmt in (3, 4, 5, 11):
+        if fmt in (1, 3, 4, 5, 11):
             from .textures import png
             return "png", png(w, h, swizzled_rgba(pixels, off, fmt, w, h))
         return "dds", compressed_dds(pixels, off, 128 + fmt, w, h)

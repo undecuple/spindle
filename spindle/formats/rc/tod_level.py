@@ -3,7 +3,8 @@
 # _tie_lightmap_uvs, _lightmap_infos, read_zones' Tie lightmap fields and foliage placements, _read_terrain's UFrag
 # fields, read_shrub, read_foliage, _read_shrub_instances, read_gameplay_regions' Moby placements and the DEBUG.DAT
 # name pairing), insomniac_asset_io/games/ratchet_tod/uv_animations.py (parse_uv_animations) and
-# insomniac_asset_io/games/resistance_2/reader.py (_decode_foliage_sprite_mesh, _matrix_from_zyx).
+# insomniac_asset_io/games/resistance_2/reader.py (_decode_foliage_sprite_mesh, _matrix_from_zyx), with read_shader's
+# Tools of Destruction shader constants (docs/formats/ratchet_tod.md, "Shaders and textures").
 # Copyright (C) Insomniac Asset IO contributors.
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Insomniac Asset IO is free software licensed under the GNU General Public License, version 3 or (at your option)
@@ -80,6 +81,28 @@ def descriptor_image(pixels, offset, gcm, w, h):
         rgba = linear_rgba(pixels, offset, code, w, h) if linear else swizzled_rgba(pixels, offset, code, w, h)
         return "png", png(w, h, rgba)
     return None
+
+
+USE_BITS = ((0x01, "parallax"), (0x02, "packed"), (0x04, "cube_reflection"), (0x08, "normal_map"),
+            (0x10, "detail_map"))
+
+
+def shader_constants(data, p):
+    """Decoded Tools of Destruction shader values (record at p, 0x80 bytes) for the material's properties.
+
+    +0x10 is the Tie use-bits byte the Tie renderer picks a fragment shader with (0x01 parallax, 0x04 cube
+    reflection, 0x08 normal map, 0x10 detail map; 0x02 only occurs with a packed texture); +0x12 and +0x13 are
+    unknown control bytes; +0x30 is Tie shader constant group 1, +0x40 the reflection tint, +0x50 the parallax scale,
+    the parallax bias and the detail-map UV tiling (ReLunacy's reading, as Insomniac_Blender records it). None is
+    composited: the Tools of Destruction detail and parallax graphs are not verified.
+    """
+    bits, _, controls = read(data, p + 0x10, "BBH")
+    return {"tod_use_bits": " ".join(name for bit, name in USE_BITS if bits & bit) or "none",
+            "tod_control_bytes": f"{controls:04x}",
+            "tod_constants_1": neutral.floats(read(data, p + 0x30, "4f")),
+            "tod_reflection_tint": neutral.floats(read(data, p + 0x40, "4f")),
+            "tod_parallax_scale": read(data, p + 0x50, "f")[0], "tod_parallax_bias": read(data, p + 0x54, "f")[0],
+            "tod_detail_tiling": read(data, p + 0x58, "f")[0]}
 
 
 def uv_animations(main):
