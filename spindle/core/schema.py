@@ -43,8 +43,10 @@ Optional keys may be left out. Rules:
   so they need no axis conversion. Frames are in animation frames at "fps": a key at frame f is at f / fps seconds,
   in Blender and in the glTF. Values between keys are interpolated linearly.
 - An object has at most one of "mesh" and "skeleton". An object with "skeleton" becomes an armature. A skinned
-  mesh object names its armature object in "armature". Objects sharing a mesh index share one mesh datablock,
-  so the glTF exporter writes the mesh once and instances it.
+  mesh object (its mesh has "skin") must name its armature object in "armature": an earlier object whose
+  skeleton is the skin's skeleton. Without one the mesh would export with no skin, so validation refuses it.
+  Objects sharing a mesh index share one mesh datablock, so the glTF exporter writes the mesh once and
+  instances it.
 
 Extensions (all optional; the defaults keep the behaviour above):
 - textures: a material's texture slots. ROLE is "base_color", "normal", "emission" or "metallic_roughness"
@@ -116,6 +118,35 @@ def _index(value, limit, path, optional=True):
         return
     if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value < limit:
         _fail(path, f"expected an index below {limit}")
+
+
+def _armature(obj, i, lists):
+    """A skinned mesh object must name a compatible armature: an earlier object with a skeleton that has every bone
+    the weights name. Without one, the build makes vertex groups but no armature modifier, and the glTF loses the
+    skin. An armature on an object without a skinned mesh is refused too."""
+    p = f"objects[{i}].armature"
+    who = f'"{obj.get("name")}"'
+    mesh = lists["meshes"][obj["mesh"]] if obj.get("mesh") is not None else None
+    skin = mesh.get("skin") if mesh is not None else None
+    if obj.get("armature") is None:
+        if skin is not None:
+            _fail(p, f"{who} has a skinned mesh (meshes[{obj['mesh']}]) but no armature; name an earlier object "
+                     f"whose skeleton is skeletons[{skin['skeleton']}]")
+        return
+    k = obj["armature"]
+    target = lists["objects"][k]
+    if skin is None:
+        _fail(p, f"{who} has an armature but no skinned mesh")
+    if target.get("skeleton") is None:
+        _fail(p, f'{who} names objects[{k}] ("{target.get("name")}"), which is not an armature (it has no skeleton)')
+    if target["skeleton"] != skin["skeleton"]:
+        have = {b["name"] for b in lists["skeletons"][target["skeleton"]]["bones"]}
+        bones = lists["skeletons"][skin["skeleton"]]["bones"]
+        used = sorted({j for joints in skin["joints"] for j in joints})
+        missing = [bones[j]["name"] for j in used if bones[j]["name"] not in have]
+        lack = f"; it lacks bones the weights name: {', '.join(missing)}" if missing else ""
+        _fail(p, f"{who}'s armature objects[{k}] has skeletons[{target['skeleton']}], but its mesh "
+                 f"(meshes[{obj['mesh']}]) is skinned to skeletons[{skin['skeleton']}]{lack}")
 
 
 def _named(items, key):
@@ -367,13 +398,7 @@ def validate(scene):
         # Parents and armatures come first, so objects build in order.
         _index(obj.get("parent"), i, f"{p}.parent")
         _index(obj.get("armature"), i, f"{p}.armature")
-        if obj.get("armature") is not None:
-            target = lists["objects"][obj["armature"]]
-            mesh = lists["meshes"][obj["mesh"]] if obj.get("mesh") is not None else None
-            if target.get("skeleton") is None or mesh is None or "skin" not in mesh:
-                _fail(f"{p}.armature", "needs a skinned mesh and an armature object with a skeleton")
-            if mesh["skin"]["skeleton"] != target["skeleton"]:
-                _fail(f"{p}.armature", "the armature's skeleton differs from the mesh's skin skeleton")
+        _armature(obj, i, lists)
         for key, size in (("translation", 3), ("rotation", 4), ("scale", 3)):
             if key in obj:
                 _vector(obj[key], size, f"{p}.{key}")
