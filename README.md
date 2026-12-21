@@ -60,13 +60,30 @@ The core is console-neutral: supporting a new console means adding readers, not 
 
 ## Requirements
 
-- Blender 4.2 or later. The pinned Nix shell provides Blender 5.2.2 LTS, the tested version.
+- Blender 4.2 or later, on Windows, macOS or Linux. Blender 5.2.2 LTS is the tested version: the pinned Nix shell
+  provides it, and so does [blender.org](https://download.blender.org/release/Blender5.2/).
 - Your own legally obtained copy of each game, already in a form the title's reader accepts. Spindle never decrypts anything and holds no keys.
-- Optionally, Nix with flakes, for the pinned toolchain: `nix develop ./nix`.
+- Optionally, Nix with flakes, for the pinned toolchain: `nix develop ./nix`. Nothing needs Nix: the tests run
+  with any Blender 4.2+, Python 3 and Node.js (see Development).
 
 ## Install
 
-**As a Blender add-on:** zip the `spindle/` folder and install it in Blender (*Edit › Preferences › Add-ons › Install from Disk*). You can also link the folder into Blender's add-on directory while developing. Spindle adds:
+**As a Blender add-on:** build the add-on zip with Blender's own extension builder, then install it:
+
+```sh
+python3 tools/build_extension.py --blender PATH_TO_BLENDER   # writes dist/spindle-<version>.zip
+python3 tools/build_extension.py --check                     # also installs it into a throwaway Blender profile
+```
+
+- **Windows, macOS and Linux, from Blender:** *Edit › Preferences › Get Extensions*, then the menu at the top
+  right, *Install from Disk…*, and pick the zip. On macOS, Preferences is in the *Blender* menu.
+- **From a terminal:** `blender --command extension install-file -r user_default -e dist/spindle-<version>.zip`.
+  Blender is `blender.exe` in its folder on Windows and `/Applications/Blender.app/Contents/MacOS/Blender` on
+  macOS.
+- **While developing:** link the `spindle/` folder into Blender's extensions folder instead.
+
+Only Linux is tested so far. The zip holds pure Python, so the same file should install on Windows and macOS;
+reports are welcome. Spindle adds:
 
 - *File › Import › Spindle scene (.json)*, and *Game file (Spindle readers)*;
 - *File › Export › glTF for Godot (.glb)*;
@@ -77,7 +94,7 @@ The core is console-neutral: supporting a new console means adding readers, not 
 ## Quick start
 
 ```sh
-nix develop ./nix          # pinned Blender and Python
+nix develop ./nix          # pinned Blender and Python; or put Blender 5.2.2 from blender.org on PATH
 
 # List the installed readers
 blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- readers
@@ -128,6 +145,18 @@ nix develop ./nix -c tests/run.sh     # schema and registry tests, then a headle
 nix flake check ./nix                 # the same, inside the Nix build sandbox
 ```
 
+**Without Nix** (any OS with Python 3 and Node.js 18+; tested on Linux only):
+
+```sh
+python3 tests/run.py --blender PATH_TO_BLENDER    # or set SPINDLE_BLENDER, or have blender on PATH
+```
+
+`tests/run.py` runs the same checks as `nix flake check`: the unit tests, then every `tests/blender_*.py` suite,
+each followed by the Khronos glTF validator over what it exported, plus the Killzone 3 CLI test (where bash exists).
+The validator is the same pinned package as in `nix/flake.nix`, downloaded once into your cache folder and checked
+against its SHA-512 before use. Blender 4.2 or later runs; a version other than the tested 5.2.2 gets a warning
+(`--strict-version` refuses it). A test fails if `tests/run.py` and the flake ever disagree.
+
 `tests/run.sh` runs the unit tests, then three headless Blender suites:
 - the core round trip: builds a synthetic scene, exports it, checks the GLB, re-imports it, and installs and removes the add-on;
 - the shared tools;
@@ -137,7 +166,8 @@ nix flake check ./nix                 # the same, inside the Nix build sandbox
 |---|---|
 | `spindle/core/` | Schema, reader registry, scene builder, Godot export, CLI, UI |
 | `spindle/formats/<title>/` | Per-title readers and their synthetic fixtures |
-| `tests/` | Synthetic fixtures, unit tests, the Blender round trip |
+| `tests/` | Synthetic fixtures, unit tests, the Blender round trip, and `run.py`, the runner without Nix |
+| `tools/` | `build_extension.py`: the add-on zip, through Blender's extension builder |
 | `docs/` | Core documentation and the art sources (`docs/assets/make_art.py`) |
 | `nix/` | The pinned toolchain |
 

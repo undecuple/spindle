@@ -11,7 +11,8 @@ Issues and pull requests are welcome: bug reports, reader fixes, new readers, co
 
 ## Pull requests
 
-- **Tests:** `nix develop ./nix -c tests/run.sh` must pass, and `nix flake check ./nix` too. New behaviour comes with
+- **Tests:** `nix develop ./nix -c tests/run.sh` must pass, and `nix flake check ./nix` too. Without Nix,
+  `python3 tests/run.py --blender PATH` runs the same checks. New behaviour comes with
   a test on synthetic data that the test generates itself.
 - **Readers:**
   - put them in `spindle/formats/<title>/`;

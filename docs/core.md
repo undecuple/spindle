@@ -133,6 +133,7 @@ To change any of them, pass keyword overrides to `export_gltf()`.
 ```sh
 nix develop ./nix -c tests/run.sh       # the pure-Python tests, then every tests/blender_*.py suite
 nix flake check ./nix                   # the same, in the Nix sandbox: one check per suite
+python3 tests/run.py --blender PATH     # the same without Nix (Python 3, Node.js 18+, any Blender 4.2+)
 ```
 
 Every headless Blender suite is a file `tests/blender_<name>.py`, run by `tests/run.sh` and, as the check `<name>`,
@@ -141,9 +142,11 @@ by `nix flake check` (`roundtrip`, `tools`, `rc`, ...). A title's new suite is p
 
 **glTF validation.** Each suite's flake check runs the Khronos glTF validator (`tests/gltf_validate.js`, pinned in
 `nix/flake.nix`) over every `.glb` and `.gltf` the suite exported, and any error fails the check. `tests/run.sh`
-does the same inside the nix shell. Inputs that are broken on purpose live in a `refusals/` folder, which is
-skipped. The one warning the exports give, `NODE_SKINNED_MESH_NON_ROOT`, is how Blender's exporter places a skinned
-mesh under its armature node. The glTF spec allows it, because a skinned mesh ignores its parent's transform.
+does the same inside the nix shell, and `tests/run.py` everywhere else, with the same validator package downloaded
+by its pinned hash (`tests/test_run.py` keeps the runner, its suites and that pin in step with the flake). Inputs
+that are broken on purpose live in a `refusals/` folder, which is skipped. The one warning the exports give,
+`NODE_SKINNED_MESH_NON_ROOT`, is how Blender's exporter places a skinned mesh under its armature node. The glTF spec
+allows it, because a skinned mesh ignores its parent's transform.
 
 **The scene.** `tests/fixture.py` writes a synthetic Y-up scene:
 - three instanced crates with a generated checker texture, plus red and cut-out materials;
