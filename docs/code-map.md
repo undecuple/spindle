@@ -25,7 +25,7 @@ flowchart LR
 
 | Step | Code | Reads | Writes |
 |---|---|---|---|
-| Read | a reader's `read(path, options)` in [`spindle/formats/<title>/`](../spindle/formats) | the one input file (and files it names, such as an RTTI schema given as an option) | decoded textures, into a folder you choose (never next to the input) |
+| Read | a reader's `read(path, options)` in [`spindle/formats/<title>/`](../spindle/formats) | the one input file (and files it names, such as an RTTI schema given as an option) | decoded textures, into a folder you choose (never next to the input; an existing file there is never replaced) |
 | Validate | `validate(scene)` in [`core/schema.py`](../spindle/core/schema.py) | the scene dict | nothing; raises `SchemaError` naming the field |
 | Build | `build(scene, folder)` in [`core/build.py`](../spindle/core/build.py) | the scene and its texture files | one new Blender collection |
 | Export | `export_gltf(path, collection)` in [`core/export.py`](../spindle/core/export.py) | the collection | the `.glb`, plus a sidecar file for per-instance colours unless `--instance-colors inline` |
@@ -97,6 +97,7 @@ Game-agnostic. Modules marked "no" run in plain Python, without Blender.
 |---|---|---|---|
 | [`schema.py`](../spindle/core/schema.py) | The neutral scene format ("spindle/scene", version 1): its documentation and validator | `validate(scene)`, `SchemaError` | no |
 | [`registry.py`](../spindle/core/registry.py) | Readers, their declared options, and how title packages register them; the option check the CLI and the import dialog share | `Reader`, `Option`, `registry`, `load_formats()`, `run_reader()`, `check_options()`, `RegistryError` | no |
+| [`files.py`](../spindle/core/files.py) | The files a reader writes beside the conversion (decoded textures): created once, reused when the bytes match, never overwritten | `write_once(path, data)`, `Conflict` | no |
 | [`build.py`](../spindle/core/build.py) | Builds a scene into one new collection: textures, materials (Principled BSDF), meshes, skins, armatures, animations (one action per clip, on NLA tracks), instanced objects; Y-up sources become Blender's Z-up | `build(scene, folder)` | yes |
 | [`export.py`](../spindle/core/export.py) | glTF export tuned for Godot 4.7; skips any option the running Blender lacks and reports it | `export_gltf(path, collection, instance_colors=...)` | yes |
 | [`cli.py`](../spindle/core/cli.py) | The headless commands `readers`, `scene` and `read`; `--record` lists what a build wrote, for the cache | `main(argv)` | yes |
@@ -119,7 +120,7 @@ scene. The list a given copy has installed: `blender -b -P spindle/core/cli.py -
 
 | Package | Readers | Parts |
 |---|---|---|
-| [`kz3/`](../spindle/formats/kz3) | `kz3.level` | [`rttibin.py`](../spindle/formats/kz3/rttibin.py) decodes `.core` files with the RTTI schema the player dumps from their own executable (`--option rtti=PATH`); [`sources.py`](../spindle/formats/kz3/sources.py) reads them from the game's PSARC archive or an extracted folder; [`geometry.py`](../spindle/formats/kz3/geometry.py) the vertex and index arrays; [`textures.py`](../spindle/formats/kz3/textures.py) the texture payloads, written as DDS; [`level.py`](../spindle/formats/kz3/level.py) turns a level into the neutral scene. Notes: [formats-kz3.md](formats-kz3.md) |
+| [`kz3/`](../spindle/formats/kz3) | `kz3.level` | [`rttibin.py`](../spindle/formats/kz3/rttibin.py) decodes `.core` files with the RTTI schema the player dumps from their own executable (`--option rtti=PATH`); [`sources.py`](../spindle/formats/kz3/sources.py) reads them from the game's PSARC archive or an extracted folder; [`geometry.py`](../spindle/formats/kz3/geometry.py) the vertex and index arrays; [`textures.py`](../spindle/formats/kz3/textures.py) the texture payloads, written as DDS; [`level.py`](../spindle/formats/kz3/level.py) turns a level into the neutral scene and names its texture files after the level. Notes: [formats-kz3.md](formats-kz3.md) |
 | [`rc/`](../spindle/formats/rc) | `rc.level`, `rc.actor`, `rc.hd_actor`, `rc.collision` | Ten game profiles. [`binary.py`](../spindle/formats/rc/binary.py) big-endian reads and PSARC archives; [`hd.py`](../spindle/formats/rc/hd.py) and [`hd_actors.py`](../spindle/formats/rc/hd_actors.py) the HD collection's levels and Moby models; [`ighw.py`](../spindle/formats/rc/ighw.py), [`actors.py`](../spindle/formats/rc/actors.py) and [`materials.py`](../spindle/formats/rc/materials.py) the later games' levels, actors and shader materials; the `tod_*.py` files the Tools of Destruction parts ported from Insomniac_Blender (credited in [CREDITS.md](../CREDITS.md)); [`textures.py`](../spindle/formats/rc/textures.py) texture decoding; [`neutral.py`](../spindle/formats/rc/neutral.py) records to the neutral scene; [`local_checks/`](../spindle/formats/rc/local_checks) opt-in checks against your own copy that tests and CI never run. Notes: [formats-rc.md](formats-rc.md) |
 | [`kz2/`](../spindle/formats/kz2) | none yet | A placeholder: Killzone 3 comes first ([games.md](games.md)) |
 
