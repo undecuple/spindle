@@ -130,6 +130,9 @@ check(nodes["crate.0"]["mesh"] == nodes["crate.1"]["mesh"], "crate.0 and crate.1
 check(nodes["crate.2"]["mesh"] != nodes["crate.0"]["mesh"], "crate.2's copy is its own glTF mesh")
 check(len(doc["meshes"]) == 3, f"three meshes, found {len(doc['meshes'])}")
 check(len(doc.get("skins", [])) == 1 and len(doc["skins"][0]["joints"]) == 3, "one skin with three joints")
+skin_problems = glb.skin_problems(doc, "column", ["root", "mid", "tip"])
+check(not skin_problems, f"column node bound to the rig's skin, with JOINTS_0 and WEIGHTS_0: {skin_problems}")
+check(not [n for n in ("crate.0", "crate.1", "crate.2") if "skin" in nodes[n]], "unskinned crates have no skin")
 check(sorted(a["name"] for a in doc.get("animations", [])) == ["lift", "sway"],
       f"two animations {sorted(a['name'] for a in doc.get('animations', []))}")
 materials = {m["name"]: m for m in doc["materials"]}
@@ -305,6 +308,20 @@ try:
 except schema.SchemaError:
     refused = True
 check(refused, "a non-boolean exact is refused")
+
+# A skinned mesh without its armature is refused before anything is built: it would export with no skin.
+bpy.ops.wm.read_factory_settings(use_empty=True)
+unbound = fixture.scene()
+del unbound["objects"][4]["armature"]
+before = len(bpy.data.collections)
+try:
+    build.build(unbound, out)
+    refusal = None
+except schema.SchemaError as error:
+    refusal = str(error)
+check(refusal is not None and "objects[4].armature" in refusal and '"column"' in refusal,
+      f"a skinned mesh without an armature is refused, naming the object ({refusal})")
+check(len(bpy.data.collections) == before, "nothing built for the refused scene")
 
 # The add-on shell registers and unregisters cleanly, with its menu operators and preferences.
 import spindle  # noqa: E402

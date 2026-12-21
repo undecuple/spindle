@@ -31,6 +31,28 @@ def read(path):
     return load(path)[0]
 
 
+def skin_problems(doc, node_name, joint_names):
+    """What is wrong with one node's skin binding in an exported document: [] when the node named node_name has a
+    skin whose joints are the nodes named joint_names, and every primitive of its mesh has JOINTS_0 and WEIGHTS_0."""
+    nodes = [n for n in doc.get("nodes", []) if n.get("name") == node_name]
+    if len(nodes) != 1:
+        return [f"expected one node {node_name!r}, found {len(nodes)}"]
+    node, problems = nodes[0], []
+    if "skin" not in node:
+        problems.append(f"node {node_name!r} has no skin")
+    else:
+        joints = sorted(doc["nodes"][j].get("name") for j in doc["skins"][node["skin"]]["joints"])
+        if joints != sorted(joint_names):
+            problems.append(f"node {node_name!r} skin joints {joints}")
+    if "mesh" not in node:
+        return problems + [f"node {node_name!r} has no mesh"]
+    for k, primitive in enumerate(doc["meshes"][node["mesh"]]["primitives"]):
+        for attribute in ("JOINTS_0", "WEIGHTS_0"):
+            if attribute not in primitive.get("attributes", {}):
+                problems.append(f"node {node_name!r} primitive {k} has no {attribute}")
+    return problems
+
+
 def accessor(doc, binary, index):
     """Decode accessor index into a list of tuples (normalised integers become 0-1 floats)."""
     acc = doc["accessors"][index]

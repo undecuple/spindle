@@ -83,6 +83,37 @@ class SchemaTest(unittest.TestCase):
             with self.subTest(expect=expect):
                 self.broken(change, expect)
 
+    def test_skinned_mesh_needs_a_compatible_armature(self):
+        """A skinned mesh object without its armature would build vertex groups with no armature modifier and
+        export with no skin, no JOINTS_0 and no WEIGHTS_0: validation refuses it, naming the object."""
+        def short_rig(s):
+            # A second skeleton without "tip", which the column's weights name, and a rig using it.
+            s["skeletons"].append({"name": "short", "bones": copy.deepcopy(s["skeletons"][0]["bones"][:2])})
+            s["objects"].append({"name": "short_rig", "skeleton": 1})
+            s["objects"].append({"name": "column.short", "mesh": 1, "armature": 6})
+
+        cases = [
+            (lambda s: s["objects"][4].pop("armature"), ["objects[4].armature", '"column"', "skinned mesh",
+                                                          "meshes[1]", "skeletons[0]"]),
+            (lambda s: s["objects"][4].update(armature=None), ["objects[4].armature", '"column"', "skinned mesh"]),
+            (lambda s: s["objects"][4].update(armature=0), ["objects[4].armature", "objects[0]", "not an armature"]),
+            (short_rig, ["objects[7].armature", '"column.short"', "skeletons[1]", "lacks", "tip"]),
+        ]
+        for change, expects in cases:
+            with self.subTest(expect=expects[0]):
+                scene = copy.deepcopy(self.scene)
+                change(scene)
+                with self.assertRaises(schema.SchemaError) as caught:
+                    schema.validate(scene)
+                for expect in expects:
+                    self.assertIn(expect, str(caught.exception))
+
+    def test_unskinned_and_bound_meshes_still_pass(self):
+        scene = copy.deepcopy(self.scene)
+        scene["objects"].append({"name": "column.2", "mesh": 1, "armature": 3, "translation": [1, 0, 0]})
+        scene["objects"].append({"name": "crate.3", "mesh": 0})
+        self.assertIs(schema.validate(scene), scene)
+
 
 class RegistryTest(unittest.TestCase):
     def reader(self, **extra):

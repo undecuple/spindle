@@ -146,7 +146,8 @@ The full format is in the docstring of `schema.py`. The main points:
 - **Instancing.** Objects that share a mesh index share one Blender mesh. The glTF file then holds the mesh once and has several nodes point at it, and Godot keeps that sharing.
 - **Skins and skeletons.**
   - An object with `"skeleton"` becomes an armature.
-  - A skinned mesh object names its armature object in `"armature"`, and it's parented to that armature unless it has its own parent.
+  - A skinned mesh object (one whose mesh has `"skin"`) must name its armature object in `"armature"`: an earlier object whose skeleton is the skin's skeleton. It's parented to that armature unless it has its own parent.
+  - Validation refuses a skinned mesh object with no armature, or with one that isn't compatible (an object without a skeleton, or another skeleton, whose missing bones the message names). Without its armature, the mesh would build with vertex groups but no armature modifier, and export with no skin, `JOINTS_0` or `WEIGHTS_0`.
   - Bone matrices are 4x4 rest matrices in armature space.
   - Animation tracks hold pose values in each bone's own rest frame, which is what Blender and glTF store, so they need no axis change.
 - **Animations.** Each animation becomes its own action on an NLA track, and the exporter writes it as one glTF animation. Its keys keep their source times in seconds, whatever the clips' rates: see [Clip timing](#clip-timing).
@@ -272,15 +273,16 @@ allows it, because a skinned mesh ignores its parent's transform.
   - the NLA tracks;
 - exports the GLB, reads its JSON and checks it, including:
   - instancing;
-  - the skin;
+  - the skin, bound to the column's node, with `JOINTS_0` and `WEIGHTS_0` on its primitive;
   - the two animations;
   - the materials, alpha mask and double-sided flag;
   - extras;
   - the Y-up translation;
 - re-imports the GLB;
+- refuses the scene without the column's armature, building nothing;
 - registers and unregisters the add-on.
 
-It makes 89 checks in all, covering every extension above.
+It makes 122 checks in all, covering every extension above.
 
 **Clip timing.** `tests/blender_timing.py` builds clips at 30, 60, 15 and 25 fps and a camera clip in one scene,
 once at 24 fps and once at 30 / 1.001 fps. It checks each clip's first and last glTF times, its duration,
