@@ -95,7 +95,7 @@ Game-agnostic. Modules marked "no" run in plain Python, without Blender.
 
 | Module | What it does | Entry points | Needs Blender |
 |---|---|---|---|
-| [`schema.py`](../spindle/core/schema.py) | The neutral scene format ("spindle/scene", version 1): its documentation and validator | `validate(scene)`, `SchemaError` | no |
+| [`schema.py`](../spindle/core/schema.py) | The neutral scene format ("spindle/scene", version 1): its documentation and validator | `validate(scene)`, `SchemaError`, `mask_cutoff(compare, cutoff)` | no |
 | [`registry.py`](../spindle/core/registry.py) | Readers, their declared options and inputs, and how title packages register them; the option check the CLI and the import dialog share | `Reader`, `Option`, `Inputs`, `registry`, `load_formats()`, `run_reader()`, `check_options()`, `declared_inputs()`, `RegistryError` | no |
 | [`files.py`](../spindle/core/files.py) | The files a reader writes beside the conversion (decoded textures): created once, reused when the bytes match, never overwritten | `write_once(path, data)`, `Conflict` | no |
 | [`build.py`](../spindle/core/build.py) | Builds a scene into one new collection: textures, materials (Principled BSDF), meshes, skins, armatures, animations (one action per clip, on NLA tracks), instanced objects; Y-up sources become Blender's Z-up | `build(scene, folder)` | yes |
@@ -143,6 +143,7 @@ flowchart LR
 | File | What it covers |
 |---|---|
 | [`test_core.py`](../tests/test_core.py), [`test_tools.py`](../tests/test_tools.py) | The schema, the registry, and the winding, placement and batch helpers, without Blender |
+| [`test_alpha.py`](../tests/test_alpha.py) | The alpha cutoff rule (`mask_cutoff`) against every byte, without Blender |
 | [`test_compare.py`](../tests/test_compare.py) | The change report on synthetic glTF, scene, texture and sidecar files, without Blender |
 | [`test_cache.py`](../tests/test_cache.py), [`blender_cache.py`](../tests/blender_cache.py) | The conversion cache: with a stand-in for Blender, then with real builds |
 | [`test_kz3.py`](../tests/test_kz3.py), `test_rc_*.py` | Each reader on synthetic files, without Blender |
@@ -151,7 +152,7 @@ flowchart LR
 | [`blender_roundtrip.py`](../tests/blender_roundtrip.py) | The core round trip in Blender: build, export, check the GLB, re-import, install and remove the add-on |
 | [`blender_timing.py`](../tests/blender_timing.py) | Clips at several frame rates in one scene keep their source times, keys and durations in the GLB |
 | [`blender_addon.py`](../tests/blender_addon.py) | The installed extension zip: R&C and Killzone 3 imports through its *Game file* operator with and without their required options, the dialog's rows, how its panel is drawn (full labels, path fields with the use-selection button, text wrapped to the panel's width), the use-selection button against a stand-in browser, and the CLI's exit 2 for bad options and malformed input |
-| [`blender_materials.py`](../tests/blender_materials.py) | Texture images and alpha tests in materials: one file in two colour spaces, later imports leaving earlier materials alone |
+| [`blender_materials.py`](../tests/blender_materials.py) | Texture images and alpha tests in materials: one file in two colour spaces, later imports leaving earlier materials alone, and `GREATER` cutoffs checked byte by byte in the GLB and the preview |
 | [`blender_tools.py`](../tests/blender_tools.py), [`blender_combine.py`](../tests/blender_combine.py), [`blender_rc.py`](../tests/blender_rc.py) | The helpers (and the change report on real exports), the combiner, and the R&C readers through the core |
 | [`kz3_cli.sh`](../tests/kz3_cli.sh), [`check_kz3_glb.py`](../tests/check_kz3_glb.py) | The Killzone 3 reader through the headless CLI, and checks on what it exported |
 | [`gltf_validate.js`](../tests/gltf_validate.js), [`glb.py`](../tests/glb.py) | The validator over every exported file, and a small GLB reader for test assertions |

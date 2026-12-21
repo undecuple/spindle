@@ -53,9 +53,9 @@ Extensions (all optional; the defaults keep the behaviour above):
   (connected, so glTF exports them) or "occlusion" / "other" (recorded only). WRAP is "REPEAT", "CLAMP" or
   "MIRROR"; S and T may differ. Every slot, with its raw "source" values, is kept in the material's extras
   (spindle_textures) for the port. base_color_texture and normal_texture are shorthands for one slot each.
-- alpha_compare: glTF's MASK keeps alpha >= cutoff, which is "GEQUAL" (the default). "GREATER" exports the
-  cutoff raised by 1/255, which matches 8-bit alpha exactly; the requested test is kept in extras. Blender's
-  preview keeps the same texels (1 - (alpha < cutoff)), including alpha exactly at the cutoff.
+- alpha_compare: glTF's MASK keeps alpha >= cutoff, which is "GEQUAL" (the default). "GREATER" keeps 8-bit alpha
+  exactly: the exported cutoff is mask_cutoff() below, and with cutoff 1.0 no texel is kept. The requested test is
+  kept in extras. Blender's preview keeps the same texels (1 - (alpha < cutoff)).
 - depth_write and blend: glTF has no fields for them, so they go to material extras (spindle_depth_write,
   spindle_blend) exactly as given, for the port's import step. Use blend.raw for source values.
 - color_space: per-vertex colours are linear by default; "sRGB" colours are converted to linear, which is what
@@ -85,6 +85,21 @@ BLEND_MODES = ("ALPHA", "ADD", "MULTIPLY", "PREMULTIPLIED", "CUSTOM")
 
 SCHEMA = "spindle/scene"
 VERSION = 1
+
+
+def mask_cutoff(compare, cutoff):
+    """The glTF MASK cutoff (texels with alpha >= it are kept) for a material's alpha test, or None to keep nothing.
+
+    "GEQUAL" is MASK's own rule: the cutoff is returned unchanged. "GREATER" keeps alpha > cutoff, which MASK can
+    match exactly only for 8-bit alpha, where byte b is alpha b / 255. The kept bytes are those from first, the
+    smallest byte with first / 255 > cutoff, up to 255, and the result is (first - 0.5) / 255, half a step below
+    first. Byte first passes and first - 1 fails by half a step, whether alpha and the cutoff are compared in float32
+    (a GPU, Blender's float32 node value) or in double. When no byte is above the cutoff (cutoff 1.0) the result is
+    None: no texel passes."""
+    if compare != "GREATER":
+        return cutoff
+    first = next((b for b in range(256) if b / 255 > cutoff), None)
+    return None if first is None else (first - 0.5) / 255
 
 
 class SchemaError(ValueError):
