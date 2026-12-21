@@ -1,0 +1,3 @@
+# Default rules, for the privacy scan's secrets check (CONTRIBUTING.md#privacy-scan).
+[extend]
+useDefault = true
