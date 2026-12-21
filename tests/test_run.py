@@ -31,8 +31,8 @@ class Drift(unittest.TestCase):
 
     def test_suite_rule_and_command(self):
         text = flake()
-        self.assertIn('lib.hasPrefix "blender_" name && lib.hasSuffix ".py" name', text)
-        self.assertIn('lib.removeSuffix ".py" (lib.removePrefix "blender_" file)', text)
+        # The suite rule itself (prefix and suffix) is the inventory's, tests/suites.json: test_suites.py checks it.
+        self.assertIn("lib.removeSuffix rule.suffix (lib.removePrefix rule.prefix file)", text)
         m = re.search(r"^\s*blender (.*) tests/\$\{file\} -- \$TMPDIR/out$", text, re.M)
         self.assertIsNotNone(m, "the flake's suite command changed")
         self.assertEqual(m.group(1).split(), run.BLENDER_ARGS)
