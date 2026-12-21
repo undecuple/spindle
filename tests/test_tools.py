@@ -93,21 +93,30 @@ class BatchTests(unittest.TestCase):
             calls = []
 
             def process(cmd, check):
+                # The build writes into a staging folder beside the outputs; the read-back checks the staged .blend.
                 self.assertTrue(check)
                 calls.append(cmd)
                 if "cli.py" in cmd[6]:
                     self.assertEqual(cmd[8:10], ["read", "demo.level"])
                     self.assertIn("--option", cmd)
-                    self.assertEqual(cmd[-2:], ["--blend", str(blend.resolve())])
-                    output.write_bytes(b"glb")
-                    blend.write_bytes(b"blend")
+                    staged_glb, staged_blend = Path(cmd[11]), Path(cmd[-1])
+                    self.assertEqual(cmd[-2], "--blend")
+                    self.assertEqual((staged_glb.name, staged_blend.name), (output.name, blend.name))
+                    self.assertTrue(staged_glb.parent.name.startswith(batch.STAGING))
+                    self.assertEqual(staged_glb.parent.parent, output.parent.resolve())
+                    self.assertFalse(output.exists())
+                    staged_glb.write_bytes(b"glb")
+                    staged_blend.write_bytes(b"blend")
                 else:
                     self.assertTrue(cmd[6].endswith("readback.py"))
-                    self.assertEqual(cmd[-1], str(blend.resolve()))
+                    self.assertEqual(cmd[-1], calls[0][-1])
+                    self.assertFalse(blend.exists())
 
             jobs = [{"reader": "demo.level", "input": str(source), "output": str(output), "blend": str(blend),
                      "options": {"lod": "0"}}]
             self.assertEqual(batch.run(jobs, runner=process), 1)
+            self.assertEqual((output.read_bytes(), blend.read_bytes()), (b"glb", b"blend"))
+            self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ["level.bin", "level.blend", "level.glb"])
             with self.assertRaises(FileExistsError):
                 batch.run(jobs, runner=process)
             self.assertEqual(batch.run(jobs, skip_existing=True, runner=process), 0)

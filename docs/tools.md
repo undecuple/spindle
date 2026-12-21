@@ -114,7 +114,14 @@ unverified. Every place the job writes counts: the `.glb`, its instance-colour s
 and the `.blend`. Readers never replace a texture file either: one already in place with the same bytes is reused,
 and one with other bytes stops the job.
 
-**A missing output** after a successful run is an error.
+**A missing output** after a successful run is an error, and so is a `.glb` whose nodes name an instance-colour
+sidecar that wasn't written.
+
+**Nothing is published until the job has passed.** The build writes the `.glb`, its sidecar and the `.blend` into
+a staging folder beside each destination (`.spindle-staging-<id>/`), and the read-back checks the staged `.blend`.
+Only when both succeed are the staged files moved onto their destinations. A failed job, whether a bad input, a
+failed build or a failed read-back, leaves the earlier outputs exactly as they were and removes its staging
+folders and any texture files the failed reader created (cli.py's `--record` lists them even after a failure).
 
 ## Change reports
 
@@ -198,7 +205,11 @@ or a copy that is missing or doesn't match, is removed and the job is converted 
 - A file is recorded only when Spindle actually wrote it there: a build created or replaced it, or a hit copied
   it from an entry. A file that was already in place with the right bytes, such as a copy made by hand or a
   texture another job wrote, is never recorded, so it never becomes the cache's to replace or remove.
-- When a job's inputs change, the files the cache wrote for it are removed and the job is converted again.
+- When a job's inputs change, it is converted again into staging (see Batch runs) while its earlier outputs stay
+  in place; the texture files the cache wrote for it are set aside (renamed to `.spindle-old-<id>-NAME`), so the
+  reader can write them again. Only when the new set has passed does it replace the earlier one, and the set-aside
+  textures are removed. If the job fails, the set-aside textures come back and the earlier set is untouched; the
+  earlier entry is still in the cache, so putting the input back restores the set without converting.
 - Only files the cache wrote, and unchanged since, are ever replaced or removed.
 - Any other file where an output goes stops the run, as without the cache. `--skip-existing` skips that job
   instead.
@@ -228,10 +239,13 @@ covers the change report on synthetic glTF, `.gltf`, scene, DDS, PNG and sidecar
 - files the cache didn't write are never replaced;
 - a copy made by hand where a hit's output goes stays unowned, across a later change of the input;
 - a texture one job wrote and another reused stays the first job's, and the entries tell the two apart;
-- without the cache, an existing instance-colour sidecar stops the job.
+- without the cache, an existing instance-colour sidecar stops the job;
+- a failed rebuild (bad input, or a failed read-back) leaves every earlier output and texture byte for byte, with
+  no staging folder or set-aside file left; without the cache, a failed job publishes nothing.
 
 `tests/blender_cache.py` runs the same cycle with real builds: convert, up to date, restore a deleted `.glb`,
-convert again after a texture change.
+convert again after a texture change, a failed rebuild from a scene replaced by `{}` that leaves the `.glb`, its
+sidecar and the `.blend` byte for byte, and two KZ3 jobs where the second only reuses the first one's textures.
 
 `tests/blender_tools.py` builds the synthetic fixture and checks:
 - read-back problems are found: a bad material index, a NaN vertex, a stray vertex group;

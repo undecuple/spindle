@@ -17,8 +17,9 @@ job, the texture files the reader used ("texture" for one it created, "shared te
 with the same bytes), all with their SHA-256. A hit checks every copy against its hash; an entry that fails is
 removed and the job converted again. outputs.json in the cache folder records every file the cache put in place
 (a build wrote it, or a hit copied it) and its hash: only such a file, unchanged since, is replaced or removed by
-a later run. A file that was already in place with the right bytes (a copy made by hand, a texture another job
-wrote) is never recorded. Any other existing output is left alone, and the job is an error, as without the cache.
+a later run, and only once that run's new outputs have passed (batch.py builds into staging). A file that was
+already in place with the right bytes (a copy made by hand, a texture another job wrote) is never recorded. Any
+other existing output is left alone, and the job is an error, as without the cache.
 
 Layout: CACHE/entries/KEY[:2]/KEY/{entry.json, 0, 1, ...} and CACHE/outputs.json. Entries are written to a
 temporary folder and renamed into place. The folder may be deleted at any time; run one batch per cache folder
@@ -238,15 +239,17 @@ class Cache:
         shutil.rmtree(folder)
 
     def store(self, key, parts, files):
-        """Copy files [(role, target path)] into a new entry for key."""
+        """Copy files [(role, target path)] or [(role, target path, where the file is now)] into a new entry for
+        key (the batch runner stores a build from its staging folder, before publishing it)."""
         final = self.entry_dir(key)
         temp = os.path.join(self.folder, "entries", f".new-{uuid.uuid4().hex}")
         os.makedirs(temp)
         items = []
-        for i, (role, target) in enumerate(files):
-            shutil.copyfile(target, os.path.join(temp, str(i)))
+        for i, (role, target, *source) in enumerate(files):
+            source = source[0] if source else target
+            shutil.copyfile(source, os.path.join(temp, str(i)))
             items.append({"role": role, "target": os.path.abspath(target), "stored": str(i),
-                          "sha256": sha256_file(os.path.join(temp, str(i))), "size": os.path.getsize(target)})
+                          "sha256": sha256_file(os.path.join(temp, str(i))), "size": os.path.getsize(source)})
         with open(os.path.join(temp, "entry.json"), "w", encoding="utf-8") as stream:
             json.dump({"format": ENTRY_FORMAT, "version": FORMAT_VERSION, "key": key, "files": items,
                        "made from": parts}, stream, indent=1, sort_keys=True)
@@ -314,11 +317,14 @@ class Cache:
             raise CacheError(f"{path} exists and the cache did not write it (or it changed since); "
                              "move it away or run without the cache")
 
-    def clear_job(self, job):
-        """Before converting a job again: remove the files the cache put in place for it, if unchanged."""
+    def job_files(self, job):
+        """The files the cache put in place for this job and that are unchanged since (its own, to replace)."""
+        output = os.path.abspath(job["output"])
+        return [path for path, item in sorted(self.index.items()) if item.get("job") == output and self.owned(path)]
+
+    def forget_job(self, job):
+        """After a job's new outputs are published: drop what the index says about its earlier ones."""
         output = os.path.abspath(job["output"])
         for path, item in sorted(self.index.items()):
             if item.get("job") == output:
-                if self.owned(path):
-                    os.remove(path)
                 del self.index[path]

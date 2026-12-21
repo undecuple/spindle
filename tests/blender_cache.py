@@ -77,6 +77,38 @@ fixture.png(os.path.join(out, "source", "checker.png"), 16, 16)
 done, store = run()
 check((done, store.stats.misses) == (1, 1), f"a changed texture converts again: {store.stats.line()}")
 
+
+def outputs():
+    """{path: bytes} of every file in the built folder, staging folders included (leftovers show)."""
+    found = {}
+    for base, _, names in os.walk(built):
+        for name in names:
+            with open(os.path.join(base, name), "rb") as stream:
+                found[os.path.join(base, name)] = stream.read()
+    return found
+
+
+# A failed rebuild keeps the last good set: the scene replaced by {} fails validation (cli.py exits 2), and the
+# .glb, its sidecar and the .blend stay exactly as they were.
+good = outputs()
+check(sorted(os.path.basename(p) for p in good) == ["synthetic.blend", "synthetic.glb",
+                                                    "synthetic.instance-colors.bin"], f"the good set {sorted(good)}")
+with open(scene, encoding="utf-8") as stream:
+    scene_text = stream.read()
+with open(scene, "w", encoding="utf-8") as stream:
+    stream.write("{}")
+try:
+    run()
+    failed = False
+except subprocess.CalledProcessError as error:
+    failed = error.returncode == 2
+check(failed, "a broken scene stops the batch with the CLI's exit code 2")
+check(outputs() == good, "after the failed rebuild every earlier output is there, byte for byte")
+with open(scene, "w", encoding="utf-8") as stream:
+    stream.write(scene_text)
+done, store = run()
+check((done, store.stats.up_to_date) == (0, 1), f"the scene put back is up to date again: {store.stats.line()}")
+
 # A real reader's texture files: the first job writes them and owns them; a second job reading the same level into
 # the same folder only reuses them, and its entry says so.
 game = kz3_fixture.write(os.path.join(out, "kz3-game"))

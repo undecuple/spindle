@@ -10,7 +10,7 @@ Commands:
 Export options for scene and read: --cameras (include cameras, for cinematic tools; ports leave them out) and
 --instance-colors sidecar|inline (where per-instance vertex colours go; default sidecar). --record FILE writes a
 JSON list of what the build wrote, the texture files it used and which of those the reader created, for the batch
-runner's conversion cache.
+runner's conversion cache; after a failure it lists only the files the reader created ("complete": false).
 
 Before a read, the options are checked against what the reader declares (registry.check_options, the same check
 the import dialog runs): an unknown option, a missing required one or a value outside its choices exits with 2. So
@@ -46,8 +46,14 @@ def write_record(path, scene, folder, out, blend):
     textures = [t["path"] if os.path.isabs(t["path"]) else os.path.join(folder, t["path"])
                 for t in scene.get("textures") or []]
     with open(path, "w", encoding="utf-8") as stream:
-        json.dump({"outputs": outputs, "textures": [os.path.abspath(t) for t in textures],
+        json.dump({"complete": True, "outputs": outputs, "textures": [os.path.abspath(t) for t in textures],
                    "created": list(files.created)}, stream, indent=1)
+
+
+def write_partial_record(path):
+    """After a failed read or build: list only the files the reader created, so the batch runner can remove them."""
+    with open(path, "w", encoding="utf-8") as stream:
+        json.dump({"complete": False, "created": list(files.created)}, stream, indent=1)
 
 
 def finish(scene, folder, out, blend, cameras=False, instance_colors="sidecar", record=None):
@@ -85,6 +91,7 @@ def main(argv):
     except SystemExit as stop:
         return 2 if stop.code else 0
     registry.load_formats()
+    finished = False
     try:
         if args.command == "readers":
             for reader in registry.registry.all():
@@ -96,6 +103,7 @@ def main(argv):
             schema.validate(scene)
             finish(scene, os.path.dirname(os.path.abspath(args.scene)), args.out, args.blend,
                    args.cameras, args.instance_colors, args.record)
+            finished = True
             return 0
         reader = registry.registry.get(args.reader)
         options = {}
@@ -109,10 +117,14 @@ def main(argv):
         scene = schema.validate(registry.run_reader(reader, args.input, options))
         finish(scene, os.path.dirname(os.path.abspath(args.input)), args.out, args.blend,
                args.cameras, args.instance_colors, args.record)
+        finished = True
         return 0
     except (OSError, json.JSONDecodeError, schema.SchemaError, registry.RegistryError) as error:
         print(f"spindle: {error}", file=sys.stderr)
         return 2
+    finally:
+        if getattr(args, "record", None) and not finished:
+            write_partial_record(args.record)
 
 
 if __name__ == "__main__":
