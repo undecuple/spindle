@@ -95,7 +95,9 @@ class SPINDLE_PG_option(bpy.types.PropertyGroup):
 
 class SPINDLE_PG_option_row(bpy.types.PropertyGroup):
     """One row of the import dialog: reader and name say which option it is; value is what the reader gets. choice,
-    file and folder are views of value for options with choices, file paths and folder paths."""
+    file and folder are views of value for options with choices, file paths and folder paths. The dialog draws a
+    path as plain text (value) with a button that takes the browser's selection, because a path field's own browse
+    button cannot open a second file browser inside the import one; file and folder stay for scripts."""
     reader: StringProperty(name="Reader")
     value: StringProperty(name="Value", description="The option's value, as --option NAME=VALUE gives it")
     choice: EnumProperty(name="Value", items=_choice_items, get=_choice_get, set=_choice_set)
@@ -137,6 +139,93 @@ def dialog_problems(props):
     return registry.option_problems(reader, props.filepath, option_values(props, reader))
 
 
+# Wrapping text to the panel: a character of Blender's interface font is at most about CHAR pixels wide at a UI
+# scale of 1; MARGIN is the panel's padding, ICON the room an icon takes in front of a line, BOX a box's own border.
+CHAR, MARGIN, ICON, BOX = 7, 24, 22, 12
+
+
+def wrap_chars(context, indent=0):
+    """How many characters fit on one line of the region being drawn (the file browser's side panel), from its
+    width in pixels and the interface scale, so that Blender does not cut wrapped text off with an ellipsis.
+    Without a region (a script or a test drawing without a window) it is 48. Never fewer than 16."""
+    width = getattr(getattr(context, "region", None), "width", 0)
+    if not width:
+        return 48
+    system = getattr(getattr(context, "preferences", None), "system", None)
+    scale = getattr(system, "ui_scale", 0) or 1.0
+    return max(16, int((width - (MARGIN + indent) * scale) // (CHAR * scale)))
+
+
+def browser_path(kind, directory, filename):
+    """The path the file browser's selection gives a file or folder option: for a file, the directory plus the
+    selected file; for a folder, the selected entry if it is a folder, else the open directory. None when nothing
+    fits (a file option without an existing file selected)."""
+    if isinstance(directory, bytes):
+        directory = os.fsdecode(directory)
+    selected = os.path.join(directory, filename) if directory and filename else ""
+    if kind == "file":
+        return selected if selected and os.path.isfile(selected) else None
+    if selected and os.path.isdir(selected):
+        return selected
+    return directory or None
+
+
+class SPINDLE_OT_import_option_from_browser(bpy.types.Operator):
+    """Use the path selected in the file browser for this option"""
+    bl_idname = "spindle.import_option_from_browser"
+    bl_label = "Use selection"
+    bl_options = {"INTERNAL"}
+    reader: StringProperty(name="Reader", options={"HIDDEN", "SKIP_SAVE"})
+    option: StringProperty(name="Option", options={"HIDDEN", "SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, properties):
+        try:
+            kind = registry.registry.get(properties.reader).options[properties.option].kind
+        except (registry.RegistryError, KeyError):
+            kind = "file"
+        return "Use the file selected in the browser" if kind == "file" else \
+            "Use the folder selected in the browser, or the one open in it"
+
+    @staticmethod
+    def _import_operator(context):
+        """The running import operator, through the file browser it opened (its side panel draws this button)."""
+        space = getattr(context, "space_data", None)
+        if getattr(space, "type", "") != "FILE_BROWSER":
+            return None, None
+        op = space.active_operator
+        return (op, space.params) if op is not None and hasattr(op, "rows") else (None, None)
+
+    @classmethod
+    def poll(cls, context):
+        return cls._import_operator(context)[0] is not None
+
+    def execute(self, context):
+        op, params = self._import_operator(context)
+        if op is None:
+            self.report({"ERROR"}, "Only works in the Game file import browser")
+            return {"CANCELLED"}
+        try:
+            kind = registry.registry.get(self.reader).options[self.option].kind
+        except (registry.RegistryError, KeyError):
+            self.report({"ERROR"}, f"{self.reader} has no option {self.option}")
+            return {"CANCELLED"}
+        # The entry last clicked in the list (Blender gives the file browser's regions active_file); clicking a
+        # folder does not change params.filename, which keeps the last file clicked or typed.
+        active = getattr(context, "active_file", None)
+        path = browser_path(kind, params.directory, active.relative_path if active is not None else params.filename)
+        if path is None:
+            self.report({"WARNING"}, "Select a file in the browser first")
+            return {"CANCELLED"}
+        for row in op.rows:
+            if row.reader == self.reader and row.name == self.option:
+                row.value = path
+                break
+        if context.area is not None:
+            context.area.tag_redraw()
+        return {"FINISHED"}
+
+
 class SPINDLE_OT_import_game(bpy.types.Operator, ImportHelper):
     """Import one of your own game files through an installed reader"""
     bl_idname = "spindle.import_game"
@@ -161,24 +250,35 @@ class SPINDLE_OT_import_game(bpy.types.Operator, ImportHelper):
             return
         reader = registry.registry.get(self.reader)
         rows = {(row.reader, row.name): row for row in self.rows}
+        help_chars = wrap_chars(context, ICON)
         column = layout.column(align=True)
         for name, option in reader.options.items():
             row = rows.get((reader.id, name))
             if row is None:
                 continue
+            # The label on its own line: the side panel is too narrow for a label and a field side by side.
             label = option.label or name.replace("_", " ").capitalize()
             if option.needed(self.filepath):
                 label += " (required)"
-            view = "choice" if option.choices else {"file": "file", "folder": "folder"}.get(option.kind, "value")
-            column.prop(row, view, text=label)
+            column.label(text=label)
+            if option.choices:
+                column.prop(row, "choice", text="")
+            elif option.kind in ("file", "folder"):
+                line = column.row(align=True)
+                line.prop(row, "value", text="")
+                pick = line.operator(SPINDLE_OT_import_option_from_browser.bl_idname, text="",
+                                     icon="FILE" if option.kind == "file" else "FILE_FOLDER")
+                pick.reader, pick.option = reader.id, name
+            else:
+                column.prop(row, "value", text="")
             if self.show_help and option.help:
-                for line in textwrap.wrap(option.help, 48):
-                    column.label(text=line)
+                for line in textwrap.wrap(option.help, help_chars):
+                    column.label(text=line, icon="BLANK1")
         layout.prop(self, "show_help")
         for problem in dialog_problems(self):
             box = layout.box()
             box.alert = True
-            for n, line in enumerate(textwrap.wrap(problem, 48)):
+            for n, line in enumerate(textwrap.wrap(problem, wrap_chars(context, ICON + BOX))):
                 box.label(text=line, icon="ERROR" if n == 0 else "BLANK1")
 
     def execute(self, context):
@@ -221,7 +321,7 @@ def _export_menu(self, context):
 
 
 CLASSES = (SPINDLE_Preferences, SPINDLE_PG_option, SPINDLE_PG_option_row, SPINDLE_OT_import_scene,
-           SPINDLE_OT_import_game, SPINDLE_OT_export_godot)
+           SPINDLE_OT_import_option_from_browser, SPINDLE_OT_import_game, SPINDLE_OT_export_godot)
 
 
 def register():

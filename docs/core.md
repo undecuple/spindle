@@ -46,11 +46,23 @@ Exit codes:
 ## Importing in Blender
 
 *File › Import › Game file (Spindle readers)* opens a file browser. Its side panel has the reader list and, below it,
-the selected reader's options, as the reader declares them: a list for options with fixed choices (such as the R&C
-game profile), a path field for files and folders (such as the Killzone 3 RTTI schema or a texture folder), and a
-text field for the rest (such as an archive entry or a `;`-separated list of shared cores). Required options are
-marked "(required)"; *Explain the options* shows each option's help. Until every required option has a value, the
-panel lists what is missing, and Import reports it instead of reading.
+the selected reader's options, as the reader declares them, each with its name on its own line above its field: a
+list for options with fixed choices (such as the R&C game profile), and a text field for the rest (such as an archive
+entry or a `;`-separated list of shared cores). Required options are marked "(required)"; *Explain the options* shows
+each option's help. Until every required option has a value, the panel lists what is missing, and Import reports it
+instead of reading. Help and problem text wraps to the panel's width, so widening the panel gives longer lines.
+
+Options that are a file or a folder (such as the Killzone 3 RTTI schema or a texture folder) are text fields with a
+button next to them, since Blender cannot open a second file browser from inside the import one. Type or paste the
+path, or pick it in the browser you are already in:
+
+- a file: open its folder in the browser, click the file once, then press the file button next to the option. The
+  option gets the folder plus the file name.
+- a folder: open the folder in the browser, or click a folder in the list once, then press the folder button. The
+  option gets the selected folder, or the open one when no folder is selected.
+
+Then select the game file itself and press Import. A relative path (`//...`) is read from the open `.blend` file's
+folder, as elsewhere in Blender.
 
 The dialog and the CLI check options with the same code (`registry.run_reader`), so an option that works as
 `--option KEY=VALUE` works in the dialog under the same name. From a script, pass options as name and value:

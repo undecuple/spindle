@@ -86,7 +86,7 @@ options that do not fit the reader, an input the reader refuses, or a scene that
 |---|---|
 | [`spindle/__init__.py`](../spindle/__init__.py) | The add-on entry point: `bl_info`, and `register()`, which registers the UI and sidebar and loads every reader |
 | [`spindle/blender_manifest.toml`](../spindle/blender_manifest.toml) | The Blender extension manifest (id `spindle`, Blender 4.2 or later, GPL-3.0-or-later, file permissions) |
-| [`spindle/core/ui.py`](../spindle/core/ui.py) | Preferences (game folder, export folder) and three operators: `spindle.import_scene` (a neutral scene `.json`), `spindle.import_game` (a game file through a chosen reader, with that reader's options in the dialog), `spindle.export_godot` (glTF for Godot) |
+| [`spindle/core/ui.py`](../spindle/core/ui.py) | Preferences (game folder, export folder) and four operators: `spindle.import_scene` (a neutral scene `.json`), `spindle.import_game` (a game file through a chosen reader, with that reader's options in the dialog), `spindle.import_option_from_browser` (the button next to a file or folder option: copies the import browser's selection into it, through `browser_path()`), `spindle.export_godot` (glTF for Godot). `wrap_chars()` wraps the dialog's help and problem text to the side panel's width |
 | [`spindle/core/sidebar.py`](../spindle/core/sidebar.py) | *View3D › Sidebar › Spindle*: the scenes that have a camera, the armatures, and a button per bone collection. Operators `spindle.change_scene` and `spindle.select_controls` |
 
 ## The core: spindle/core/
@@ -150,7 +150,7 @@ flowchart LR
 | [`test_run.py`](../tests/test_run.py) | `tests/run.py` and the flake run the same suites, commands and validator pin |
 | [`blender_roundtrip.py`](../tests/blender_roundtrip.py) | The core round trip in Blender: build, export, check the GLB, re-import, install and remove the add-on |
 | [`blender_timing.py`](../tests/blender_timing.py) | Clips at several frame rates in one scene keep their source times, keys and durations in the GLB |
-| [`blender_addon.py`](../tests/blender_addon.py) | The installed extension zip: R&C and Killzone 3 imports through its *Game file* operator with and without their required options, the dialog's rows, and the CLI's exit 2 for bad options and malformed input |
+| [`blender_addon.py`](../tests/blender_addon.py) | The installed extension zip: R&C and Killzone 3 imports through its *Game file* operator with and without their required options, the dialog's rows, how its panel is drawn (full labels, path fields with the use-selection button, text wrapped to the panel's width), the use-selection button against a stand-in browser, and the CLI's exit 2 for bad options and malformed input |
 | [`blender_tools.py`](../tests/blender_tools.py), [`blender_combine.py`](../tests/blender_combine.py), [`blender_rc.py`](../tests/blender_rc.py) | The helpers (and the change report on real exports), the combiner, and the R&C readers through the core |
 | [`kz3_cli.sh`](../tests/kz3_cli.sh), [`check_kz3_glb.py`](../tests/check_kz3_glb.py) | The Killzone 3 reader through the headless CLI, and checks on what it exported |
 | [`gltf_validate.js`](../tests/gltf_validate.js), [`glb.py`](../tests/glb.py) | The validator over every exported file, and a small GLB reader for test assertions |
