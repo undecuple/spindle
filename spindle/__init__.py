@@ -4,7 +4,7 @@ and exports Godot-ready glTF. See README.md."""
 bl_info = {
     "name": "Spindle",
     "author": "Spindle contributors",
-    "version": (0, 1, 0),
+    "version": (0, 1, 1),
     "blender": (4, 2, 0),
     "location": "File > Import / Export",
     "description": "Import your own console game data through per-title readers and export glTF for Godot",

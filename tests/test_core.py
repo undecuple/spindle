@@ -1,6 +1,8 @@
 """Pure-Python tests of the neutral schema and the reader registry. Run: python3 -m unittest discover -s tests"""
+import ast
 import copy
 import os
+import re
 import sys
 import tempfile
 import types
@@ -308,6 +310,45 @@ class RegistryTest(unittest.TestCase):
         self.assertLessEqual(set(loaded), {"kz2", "kz3", "rc"})
         self.assertTrue(all(r.title in loaded for r in reg.all()))
         self.assertIn("kz3", loaded)
+
+
+class VersionTest(unittest.TestCase):
+    """Every place that carries Spindle's version agrees: the add-on's bl_info, the extension manifest, and the
+    newest released section of CHANGELOG.md with its compare link and the Unreleased link."""
+
+    def read(self, *path):
+        with open(os.path.join(os.path.dirname(HERE), *path), encoding="utf-8") as stream:
+            return stream.read()
+
+    def versions(self):
+        info = None
+        for node in ast.parse(self.read("spindle", "__init__.py")).body:
+            if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "bl_info" for t in node.targets):
+                info = ast.literal_eval(node.value)
+        self.assertIsNotNone(info, "bl_info not found")
+        manifest = re.search(r'^version\s*=\s*"([^"]+)"', self.read("spindle", "blender_manifest.toml"), re.M)
+        changelog = re.findall(r"^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d{2}-\d{2}$", self.read("CHANGELOG.md"), re.M)
+        return ".".join(map(str, info["version"])), manifest.group(1) if manifest else None, changelog
+
+    def test_all_places_agree(self):
+        addon, manifest, changelog = self.versions()
+        self.assertEqual(addon, manifest, "bl_info and blender_manifest.toml differ")
+        self.assertTrue(changelog, "CHANGELOG.md has no released section")
+        self.assertEqual(addon, changelog[0], "the newest CHANGELOG section is not the add-on's version")
+
+    def test_changelog_links_follow_the_version(self):
+        addon, _, changelog = self.versions()
+        text = self.read("CHANGELOG.md")
+        base = "https://github.com/undecuple/spindle"
+        self.assertIn(f"[Unreleased]: {base}/compare/v{addon}...HEAD", text)
+        if len(changelog) > 1:
+            self.assertIn(f"[{addon}]: {base}/compare/v{changelog[1]}...v{addon}", text)
+        else:
+            self.assertIn(f"[{addon}]: {base}/releases/tag/v{addon}", text)
+
+    def test_changelog_dates_do_not_go_forward(self):
+        dates = re.findall(r"^## \[\d+\.\d+\.\d+\] - (\d{4}-\d{2}-\d{2})$", self.read("CHANGELOG.md"), re.M)
+        self.assertEqual(dates, sorted(dates, reverse=True))
 
 
 if __name__ == "__main__":

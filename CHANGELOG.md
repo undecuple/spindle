@@ -5,6 +5,25 @@ All notable changes to Spindle are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-22
+
+A bug-fix release. Three failures now end with the exit code and the one-line message the README
+describes; everything else in this release is tests and documentation.
+
+### Assets
+- `spindle-0.1.1.zip`: the Blender add-on (Blender 4.2 or later; 5.2.2 LTS is the tested version). Install it with
+  Edit > Preferences > Get Extensions > Install from Disk.
+- `spindle-cli-0.1.1.tar.gz`: the headless toolkit (the `spindle/` package, docs and licence).
+- `SHA256SUMS`: checksums of both files.
+
+### After updating
+- Install the new add-on zip over the old one (or replace the `spindle/` folder of the headless toolkit). Nothing
+  else is needed.
+- A script that tests the command line's exit code now sees 2 for a scene whose texture file is missing or is a
+  folder (it was 1, or 0 for a folder), and 1 for an output that can't be written (it was 2).
+- Batch runs key their conversion cache on Spindle's version, so the first batch run after updating converts every
+  job again, once, and fills the cache anew.
+
 ### Fixed
 - Command line: a scene that names a texture file that is missing, a folder, not a regular file or can't be read is
   bad input, exit 2 in one line naming the file and the material slots that use it, checked before the build, for
@@ -75,7 +94,8 @@ validated scene, opens it in Blender for editing, and exports glTF (GLB) that Go
 - Spindle never decrypts anything and holds no keys; you supply your own legally obtained game files.
 - Licensed GPL-3.0-or-later.
 
-[Unreleased]: https://github.com/undecuple/spindle/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/undecuple/spindle/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/undecuple/spindle/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/undecuple/spindle/releases/tag/v0.1.0
 [#21]: https://github.com/undecuple/spindle/pull/21
 [#22]: https://github.com/undecuple/spindle/pull/22
