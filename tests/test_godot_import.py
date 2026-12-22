@@ -2,8 +2,10 @@
 settings, starts from a clean slate in a reused output folder while deleting only what it made there and never
 following a link, reads Godot's import results, and stops its children on a timeout or a signal, even when a signal
 arrives during a stop. Stand-ins for Blender and Godot make it fast and Blender-free; one test runs the real Godot
-when there is one ($SPINDLE_GODOT or godot on PATH). Every home and XDG folder in these runs is a decoy under a
-temporary folder: no test points any of them at a real user folder. Standard library only."""
+when there is one ($SPINDLE_GODOT or godot on PATH). Some tests run the step through WRAP, which changes one os,
+signal or ctypes call inside the step's own process to make a race, a failure or a signal happen at a set point. Every
+home and XDG folder in these runs is a decoy under a temporary folder: no test points any of them at a real user
+folder. Standard library only."""
 import json
 import os
 import shutil
@@ -33,6 +35,11 @@ with open(os.path.join(record, "blender-env.jsonl"), "a") as f:
 mode = os.environ.get("FAKE_BLENDER", "")
 if mode == "stubborn":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+elif mode == "sleep":  # a TERM is recorded (blender.term), so a test can tell a stop from a kill
+    def term(*_):
+        open(os.path.join(record, "blender.term"), "w").close()
+        sys.exit(1)
+    signal.signal(signal.SIGTERM, term)
 if mode in ("sleep", "stubborn"):
     with open(os.path.join(record, "blender.pid.tmp"), "w") as f:
         f.write(str(os.getpid()))
@@ -79,6 +86,94 @@ if mode == "badbytes":
     sys.stdout.buffer.flush()
 with open(os.environ["FAKE_RESULT"]) as f:
     print("SPINDLE_GODOT " + f.read().strip())
+'''
+
+
+# Runs the step (argv: script, out) in this process after changing one call, as $FAKE_WRAP says:
+#   mkdir-fails   os.mkdir of a folder named project fails (after the step cleared its folders)
+#   signal-claim  a SIGTERM to the step right after it made its new src folder
+#   new-taken     the name a pid-named new mark would get is already a link to $FAKE_DECOY
+#   vanish        project is there at the first lstat and gone at the next ones
+#   swap-mark     the mark is replaced by a copy (same text, another file) just before it is opened
+#   other-uid     os.getuid() names another user
+#   sigbreak      the platform has a SIGBREAK (here SIGUSR1)
+#   prctl-fails   prctl returns -1
+#   raise-at      SystemExit(143) at the $FAKE_AT_N-th run of the line $FAKE_AT_LINE in the step's run()
+WRAP = r'''
+import ctypes, linecache, os, runpy, signal, sys
+script, out = sys.argv[1], sys.argv[2]
+mode = os.environ.get("FAKE_WRAP", "")
+MARK = ".spindle-godot-import"
+fired = []
+if mode == "mkdir-fails":
+    real_mkdir = os.mkdir
+    def mkdir(path, *a, **k):
+        if os.path.basename(path) == "project":
+            raise PermissionError(13, "Permission denied (test)", path)
+        return real_mkdir(path, *a, **k)
+    os.mkdir = mkdir
+elif mode == "signal-claim":
+    real_mkdir = os.mkdir
+    def mkdir(path, *a, **k):
+        real_mkdir(path, *a, **k)
+        if os.path.basename(path) == "src" and not fired:
+            fired.append(1)
+            os.kill(os.getpid(), signal.SIGTERM)
+    os.mkdir = mkdir
+elif mode == "new-taken":
+    os.symlink(os.environ["FAKE_DECOY"], os.path.join(out, f"{MARK}.{os.getpid()}.new"))
+elif mode == "vanish":
+    seen = []
+    def gone(real):
+        def call(path, *a, **k):
+            if os.path.basename(path) == "project":
+                seen.append(1)
+                if len(seen) > 1:
+                    raise FileNotFoundError(2, "No such file or directory (test)", path)
+            return real(path, *a, **k)
+        return call
+    os.lstat, os.stat = gone(os.lstat), gone(os.stat)
+elif mode == "swap-mark":
+    real_open = os.open
+    def swap(path, flags, *a, **k):
+        if os.path.basename(path) == MARK and not flags & (os.O_WRONLY | os.O_RDWR) and not fired:
+            fired.append(1)
+            mark = os.path.join(out, MARK)
+            with open(mark) as f:
+                text = f.read()
+            with open(mark + ".copy", "w") as f:
+                f.write(text)
+            os.replace(mark + ".copy", mark)
+        return real_open(path, flags, *a, **k)
+    os.open = swap
+elif mode == "other-uid":
+    real_uid = os.getuid()
+    os.getuid = lambda: real_uid + 1
+elif mode == "sigbreak":
+    signal.SIGBREAK = signal.SIGUSR1
+elif mode == "prctl-fails":
+    class NoPrctl:
+        @staticmethod
+        def prctl(*a):
+            return -1
+    ctypes.CDLL = lambda *a, **k: NoPrctl()
+elif mode == "raise-at":
+    line, n = os.environ["FAKE_AT_LINE"], int(os.environ["FAKE_AT_N"])
+    runs = []
+    def local(frame, event, arg):
+        if event == "line" and linecache.getline(script, frame.f_lineno).strip() == line:
+            runs.append(1)
+            if len(runs) == n:
+                sys.settrace(None)
+                raise SystemExit(143)
+        return local
+    def tracer(frame, event, arg):
+        if frame.f_code.co_filename == script and frame.f_code.co_name == "run":
+            return local
+        return None
+    sys.settrace(tracer)
+sys.argv = [script, out]
+runpy.run_path(script, run_name="__main__")
 '''
 
 
@@ -134,11 +229,24 @@ def no_core():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
-def kill_group(pgid):
+def pgrp(pid):
+    """The process group of a live process, from /proc; None when it is gone, a zombie or can't be read."""
     try:
-        os.killpg(pgid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+        with open(f"/proc/{pid}/stat") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return None
+    return None if fields[0] == "Z" else int(fields[2])
+
+
+def kill_group(pgid, pids):
+    """SIGKILL the process group pgid, but only while one of pids (processes this test started or recorded) is still
+    alive in it: a group whose id was reused by someone else is never signalled."""
+    if any(pgrp(p) == pgid for p in pids):
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def write_tool(path, body):
@@ -164,28 +272,56 @@ class StepCase(unittest.TestCase):
         self.env.update(decoys, PATH=self.bin + os.pathsep + os.environ.get("PATH", ""),
                         SPINDLE_GODOT=j("bin", "godot"), FAKE_RECORD=self.record, FAKE_RESULT=j("result.json"))
 
-    def start(self, **extra):
+    def start(self, wrap=None, preexec=None, **extra):
         with open(self.env["FAKE_RESULT"], "w") as f:
             json.dump(self.result, f)
-        proc = subprocess.Popen([sys.executable, SCRIPT, self.out], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                env=dict(self.env, **extra), start_new_session=True, cwd=self.tmp,
-                                preexec_fn=no_core)
+        cmd = [sys.executable, SCRIPT, self.out]
+        if wrap:
+            cmd = [sys.executable, "-c", WRAP, SCRIPT, self.out]
+            extra["FAKE_WRAP"] = wrap
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(self.env, **extra),
+                                start_new_session=True, cwd=self.tmp, preexec_fn=preexec or no_core)
         # After the test's own checks: anything the step left in the session this test started, so no sleeper
         # outlives the test.
-        self.addCleanup(kill_group, proc.pid)
+        self.addCleanup(self.kill_leftovers, proc)
         return proc
+
+    def kill_leftovers(self, proc):
+        """The session this test started for proc, while the step (not yet reaped) or the Blender it recorded is
+        still in it."""
+        pids = [proc.pid] if proc.returncode is None else []
+        pidfile = os.path.join(self.record, "blender.pid")
+        if os.path.isfile(pidfile):
+            with open(pidfile) as f:
+                pids.append(int(f.read()))
+        kill_group(proc.pid, pids)
 
     def finish(self, proc, timeout=120):
         try:
             data, _ = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            kill_group(proc.pid)  # the session this test started; the leader is still running
+            kill_group(proc.pid, [proc.pid])  # the session this test started; the step is still running
             data, _ = proc.communicate()
             self.fail(f"godot_import.py still ran after {timeout} s:\n{data.decode('utf-8', 'replace')[-3000:]}")
         return proc.returncode, data.decode("utf-8", "replace")
 
-    def step(self, timeout=120, **extra):
-        return self.finish(self.start(**extra), timeout)
+    def step(self, timeout=120, wrap=None, **extra):
+        return self.finish(self.start(wrap, **extra), timeout)
+
+    def keep_file(self, folder):
+        """A file of the user's in folder, which no refused run may delete."""
+        path = os.path.join(folder, "keep.txt")
+        with open(path, "w") as f:
+            f.write("someone else's")
+        return path
+
+    def mark(self):
+        with open(os.path.join(self.out, MARK)) as f:
+            return json.load(f)
+
+    def write_mark(self, record):
+        with open(os.path.join(self.out, MARK), "w") as f:
+            json.dump(record, f)
 
     def recorded(self, tool):
         path = os.path.join(self.record, f"{tool}-env.jsonl")
@@ -268,6 +404,95 @@ class Reuse(StepCase):
         rc, text = self.step()
         self.assertEqual(rc, 2, text[-3000:])
         self.assertTrue(os.path.isfile(os.path.join(project, "keep.txt")))
+
+    def test_a_folder_swapped_in_at_the_recorded_inode_is_refused_and_kept(self):
+        # A user's folder that the file system happens to give the recorded device and inode: simulated by writing
+        # its device and inode into the mark, so only the owner nonce tells the two apart.
+        self.step()
+        project = os.path.join(self.out, "project")
+        shutil.rmtree(project)  # inside this test's own temporary folder
+        os.makedirs(project)
+        keep = self.keep_file(project)
+        record = self.mark()
+        st = os.lstat(project)
+        record["made"]["project"][:2] = [st.st_dev, st.st_ino]
+        self.write_mark(record)
+        rc, text = self.step()
+        self.assertEqual(rc, 2, text[-3000:])
+        self.assertIn("did not make", text)
+        self.assertTrue(os.path.isfile(keep), "the user's folder at the recorded inode was deleted")
+
+    def test_an_owner_file_that_is_a_link_or_missing_is_refused(self):
+        decoy = os.path.join(self.tmp, "decoy-owner")
+        for case in ("missing", "link", "folder"):
+            with self.subTest(case=case):
+                self.step()
+                project = os.path.join(self.out, "project")
+                keep = self.keep_file(project)
+                owner = os.path.join(project, ".spindle-owner")
+                with open(owner) as f:
+                    nonce = f.read()
+                os.remove(owner)  # the owner file the step made in this test's temporary folder
+                if case == "link":
+                    with open(decoy, "w") as f:
+                        f.write(nonce)
+                    os.symlink(decoy, owner)
+                elif case == "folder":
+                    os.makedirs(owner)
+                rc, text = self.step()
+                self.assertEqual(rc, 2, text[-3000:])
+                self.assertTrue(os.path.isfile(keep))
+                shutil.rmtree(self.out)  # inside this test's own temporary folder
+                os.makedirs(self.out)
+
+    def test_a_mark_of_another_user_is_refused(self):
+        self.step()
+        keep = self.keep_file(os.path.join(self.out, "src"))
+        rc, text = self.step(wrap="other-uid")
+        self.assertEqual(rc, 2, text[-3000:])
+        self.assertIn("belongs to another user", text)
+        self.assertTrue(os.path.isfile(keep))
+
+    def test_a_failure_after_clearing_names_what_was_cleared(self):
+        self.step()
+        rc, text = self.step(wrap="mkdir-fails")
+        self.assertEqual(rc, 2, text[-3000:])
+        self.assertNotIn("nothing was deleted", text, "it said nothing was deleted after clearing its folders")
+        self.assertIn("already cleared src, project", text)
+        self.assertIn("by hand", text)
+        self.assertNotIn("Traceback", text)
+
+    def test_a_signal_while_claiming_is_held_until_the_mark_is_written(self):
+        self.step()
+        rc, text = self.step(wrap="signal-claim")
+        self.assertEqual(rc, 128 + signal.SIGTERM, text[-3000:])
+        # The mark names the folders that are there now, so the next run takes them over instead of refusing.
+        rc, text = self.step()
+        self.assertNotEqual(rc, 2, f"a signal while claiming left folders the mark doesn't name:\n{text[-3000:]}")
+
+    def test_the_new_mark_name_is_not_predictable(self):
+        self.step()
+        decoy = os.path.join(self.tmp, "decoy-new")
+        with open(decoy, "w") as f:
+            f.write("keep me")
+        rc, text = self.step(wrap="new-taken", FAKE_DECOY=decoy)
+        self.assertNotEqual(rc, 2, f"a file at the pid-named new mark blocked the run:\n{text[-3000:]}")
+        with open(decoy) as f:
+            self.assertEqual(f.read(), "keep me")
+
+    def test_a_folder_vanishing_between_checks_exits_2_without_a_traceback(self):
+        self.step()
+        rc, text = self.step(wrap="vanish")
+        self.assertEqual(rc, 2, text[-3000:])
+        self.assertNotIn("Traceback", text)
+
+    def test_a_mark_swapped_after_its_check_is_refused(self):
+        self.step()
+        keep = self.keep_file(os.path.join(self.out, "src"))
+        rc, text = self.step(wrap="swap-mark")
+        self.assertEqual(rc, 2, text[-3000:])
+        self.assertIn("changed while it was read", text)
+        self.assertTrue(os.path.isfile(keep))
 
     def test_a_forged_or_foreign_mark_is_refused(self):
         project = os.path.join(self.out, "project")
@@ -362,10 +587,55 @@ class Children(StepCase):
         proc = self.start(FAKE_BLENDER="stubborn", SPINDLE_GODOT_IMPORT_TIMEOUT="1")
         child = self.blender_pid(proc)
         time.sleep(4)  # the timeout (1 s) has asked it to end, and it ignores that; the kill is due at 11 s
+        sent = time.monotonic()
         os.kill(proc.pid, signal.SIGTERM)
         rc, text = self.finish(proc, 60)
+        waited = time.monotonic() - sent
         self.assertEqual(rc, 128 + signal.SIGTERM, text[-3000:])
+        # The stop it interrupted runs on to its kill (about 7 s after the signal); an unheld signal exits at once.
+        self.assertGreaterEqual(waited, 5, f"the step exited {waited:.1f} s after the signal, before its kill was due")
         self.assertTrue(gone_within([child], 5), "a signal during the stop left the stubborn Blender running")
+
+    def test_an_exit_during_the_wait_still_stops_the_child(self):
+        # SystemExit (or anything else) leaving the wait about 3 s in: the child must still be stopped by the step
+        # (a TERM it records), not left to the kernel's kill when the step dies.
+        proc = self.start("raise-at", FAKE_BLENDER="sleep", FAKE_AT_LINE="time.sleep(0.05)", FAKE_AT_N="60")
+        child = self.blender_pid(proc)
+        rc, text = self.finish(proc, 60)
+        self.assertEqual(rc, 143, text[-3000:])
+        self.assertTrue(gone_within([child], 10), "the child outlived the step")
+        self.assertTrue(os.path.isfile(os.path.join(self.record, "blender.term")),
+                        "the child was not stopped by the step (only killed when the step died)")
+
+    def test_an_ignored_sigchld_from_the_caller_does_not_hide_a_failure(self):
+        def ignore_sigchld():
+            no_core()
+            signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        rc, text = self.finish(self.start(preexec=ignore_sigchld, FAKE_BLENDER="badbytes"))
+        self.assertEqual(rc, 1, text[-3000:])
+        self.assertIn("exited 1", text)
+
+    def test_sigbreak_is_a_stop_signal_where_it_exists(self):
+        proc = self.start("sigbreak", FAKE_BLENDER="sleep")
+        child = self.blender_pid(proc)
+        os.kill(proc.pid, signal.SIGUSR1)  # the wrapped step's SIGBREAK
+        rc, text = self.finish(proc, 60)
+        self.assertEqual(rc, 128 + signal.SIGUSR1, text[-3000:])
+        self.assertIn("stopped by SIGUSR1", text)
+        self.assertTrue(gone_within([child], 10))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "PR_SET_PDEATHSIG is Linux's")
+    def test_a_failed_prctl_warns_and_goes_on(self):
+        rc, text = self.step(wrap="prctl-fails")
+        self.assertNotIn("Traceback", text)
+        self.assertIn("core.glb:", text, f"the step stopped early:\n{text[-3000:]}")
+        logs = os.path.join(self.out, "src", "logs")
+        found = []
+        for name in sorted(os.listdir(logs) if os.path.isdir(logs) else []):
+            with open(os.path.join(logs, name), encoding="utf-8", errors="replace") as f:
+                if "PR_SET_PDEATHSIG failed" in f.read():
+                    found.append(name)
+        self.assertTrue(found, "no child's log warns that PR_SET_PDEATHSIG failed")
 
     def test_stop_signals_stop_the_child(self):
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
@@ -385,6 +655,17 @@ class Children(StepCase):
 
 
 class Logs(StepCase):
+    def test_a_log_that_is_a_link_is_never_written_through(self):
+        decoy = os.path.join(self.tmp, "decoy-log")
+        with open(decoy, "w") as f:
+            f.write("keep me")
+        for name in ("core", "timing", "kz3", "rc1", "godot-import", "godot-check"):
+            os.symlink(decoy, os.path.join(self.out, f"{name}.log"))
+        rc, text = self.step()
+        self.assertNotIn("Traceback", text)
+        with open(decoy) as f:
+            self.assertEqual(f.read(), "keep me", "a log was written through a link")
+
     def test_undecodable_tool_output_is_read(self):
         rc, text = self.step(FAKE_BLENDER="badbytes")
         self.assertEqual(rc, 1, text[-3000:])
