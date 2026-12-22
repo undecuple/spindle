@@ -116,7 +116,7 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- read
 
 Exit codes:
 - `0`: done;
-- `1`: the build or export failed;
+- `1`: the build or export failed, including an output that can't be written;
 - `2`: bad arguments, an unknown reader, missing input, reader options that are unknown, missing or outside their
   choices, an input the reader refuses, or a scene that fails validation.
 

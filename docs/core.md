@@ -38,10 +38,13 @@ blender -b --factory-startup --python-exit-code 1 -P spindle/core/cli.py -- read
 
 Exit codes:
 - 0: done;
-- 1: the build or export failed;
+- 1: the build or export failed, including an output that can't be written (a full disk, a folder that can't be
+  written, a path taken by a folder). For the colour sidecar and the `--record` file the message is one line, without
+  a traceback;
 - 2: bad arguments, an unknown reader, a missing input, reader options that do not fit the reader (unknown, missing
   or outside their choices), an input the reader refuses (malformed, or an option value it cannot use), or a scene
-  that fails validation. The message is one line, without a traceback.
+  that fails validation. The message is one line, without a traceback, also when the `--record` file can't be
+  written either.
 
 ## Importing in Blender
 
@@ -391,4 +394,5 @@ profile and, in a second Blender, imports synthetic files through the installed 
 reader with its game profile, and both Killzone 3 input forms (a loose core with the RTTI schema, an archive with its
 entry). Without a required option, with an unknown one or with a value outside the choices, the operator must refuse
 with a message naming the option and build nothing. It also checks the dialog's rows and the problems it lists, and
-that the CLI answers the same mistakes, and a malformed input, with exit 2 and no traceback.
+that the CLI answers the same mistakes, and a malformed input, with exit 2 and no traceback, and an output it can't
+write (the colour sidecar, the `--record` file, a read-only folder) with exit 1 in one line.

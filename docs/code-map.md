@@ -77,8 +77,9 @@ flowchart LR
     HL --> C
 ```
 
-Headless exit codes: 0 done; 1 the build or export failed; 2 bad arguments, an unknown reader, a missing input,
-options that do not fit the reader, an input the reader refuses, or a scene that fails validation.
+Headless exit codes: 0 done; 1 the build or export failed (an output that can't be written included); 2 bad
+arguments, an unknown reader, a missing input, options that do not fit the reader, an input the reader refuses, or a
+scene that fails validation.
 
 ## The add-on shell
 
@@ -157,7 +158,7 @@ flowchart LR
 | [`blender_roundtrip.py`](../tests/blender_roundtrip.py) | The core round trip in Blender: build, export, check the GLB, re-import, install and remove the add-on |
 | [`blender_timing.py`](../tests/blender_timing.py), [`timing_check.py`](../tests/timing_check.py), [`test_timing_check.py`](../tests/test_timing_check.py) | Clips at several frame rates in one scene keep their source times, keys and durations in the GLB; interior peaks off the 30 Hz grid at 25, 24 and 30000/1001 fps keep their exact time and value; the timing evidence (each clip's source rate and key times, bound to the GLB's SHA-256) checked by digest, timestamps and peak guards, with a flattened peak, off-grid and out-of-order keys and a stale report each refused by its own guard ([core.md](core.md#clip-timing)) |
 | [`skin_check.py`](../tests/skin_check.py), [`test_skin_check.py`](../tests/test_skin_check.py), [`blender_skin.py`](../tests/blender_skin.py) | The two-joint skin check ([core.md](core.md#skin-check)): a scalar reference, the guards and their controls; without Blender against a glTF written from the reference and against Godot's view; then the real export, with every control rejected by its own guard before any pose is evaluated; the `godot-import` step runs it again on Godot's import, posed at the export's keys |
-| [`blender_addon.py`](../tests/blender_addon.py) | The installed extension zip: R&C and Killzone 3 imports through its *Game file* operator with and without their required options, the dialog's rows, how its panel is drawn (full labels, path fields with the use-selection button, text wrapped to the panel's width), the use-selection button against a stand-in browser, and the CLI's exit 2 for bad options and malformed input |
+| [`blender_addon.py`](../tests/blender_addon.py) | The installed extension zip: R&C and Killzone 3 imports through its *Game file* operator with and without their required options, the dialog's rows, how its panel is drawn (full labels, path fields with the use-selection button, text wrapped to the panel's width), the use-selection button against a stand-in browser, and the CLI's exit 2 for bad options and malformed input, and its exit 1 in one line for an output it can't write |
 | [`blender_materials.py`](../tests/blender_materials.py) | Texture images and alpha tests in materials: one file in two colour spaces, later imports leaving earlier materials alone, and `GEQUAL` and `GREATER` cutoffs checked byte by byte in the GLB and the preview |
 | [`blender_tools.py`](../tests/blender_tools.py), [`blender_combine.py`](../tests/blender_combine.py), [`blender_rc.py`](../tests/blender_rc.py) | The helpers (and the change report on real exports), the combiner, and the R&C readers through the core |
 | [`kz3_cli.sh`](../tests/kz3_cli.sh), [`check_kz3_glb.py`](../tests/check_kz3_glb.py) | The Killzone 3 reader through the headless CLI, and checks on what it exported |

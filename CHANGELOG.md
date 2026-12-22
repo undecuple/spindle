@@ -6,6 +6,10 @@ All notable changes to Spindle are recorded here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- Command line: an output that can't be written (the colour sidecar or the `--record` file: a full disk, a folder
+  that can't be written, a path taken by a folder) is an export failure, exit 1 in one line; it exited with 2 as if
+  the arguments were bad. A `--record` file that can't be written after bad arguments no longer turns their exit 2
+  into a traceback and exit 1.
 - R&C archives: a damaged zlib or LZMA block in a PSARC archive is reported as malformed input (exit 2, no
   traceback), not as a codec error. ([#21])
 
