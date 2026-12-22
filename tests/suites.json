@@ -7,6 +7,6 @@
     {"name": "godot-import", "file": "godot_import.py", "needs": ["blender", "godot"]}
   ],
   "support": ["check_kz3_glb.py", "fixture.py", "glb.py", "godot_check.gd", "gltf_validate.js", "kz3_fixture.py", "rc_fixtures.py",
-              "run.py", "run.sh", "suites.json", "suites.py"],
+              "run.py", "run.sh", "skin_check.py", "suites.json", "suites.py"],
   "sandbox": ["blender", "bash", "godot"]
 }

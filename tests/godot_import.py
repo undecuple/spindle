@@ -9,7 +9,12 @@ instantiates each one in Godot (tests/godot_check.gd) and checks:
 - metadata: each object's custom properties arrive as the node's glTF extras;
 - skin bindings: the skinned mesh has a Skin with a bind per bone and a Skeleton3D holding the rig's bones;
 - animation times: every clip's length is its last source key in seconds, whatever its frame rate;
-- the per-instance colour sidecar a node's extras name sits beside the GLB.
+- the per-instance colour sidecar a node's extras name sits beside the GLB;
+- tests/skin_check.py's two-joint skin, exported and imported too: the Skin's binds against the Skeleton3D's bones,
+  parents and rests, the mesh's bone indices and 16-bit weights, each bone's global rest times its bind pose against
+  the identity, and the vertex positions at the clip's bind, midpoint and endpoint keys against skin_check's scalar
+  reference. The poses are read from the exported GLB's keys (OUT/project/skin.poses.json) and set straight on the
+  skeleton, never through Godot's baked clip (see tests/skin_check.py).
 A structurally valid GLB can still carry a wrong duration or a dangling sidecar; this is where they show. Clip
 lengths only: whether Godot's import keeps every intermediate key of a fast clip is a check of the port's import
 settings, not of Spindle's export.
@@ -61,7 +66,9 @@ ROOT = os.path.dirname(HERE)
 sys.path[:0] = [ROOT, HERE]
 
 import fixture  # noqa: E402
+import glb  # noqa: E402
 import kz3_fixture  # noqa: E402
+import skin_check  # noqa: E402
 import test_rc_hd_level  # noqa: E402
 
 # The folders the step makes in OUT, the only ones it ever deletes; the mark that records them; and the owner file
@@ -481,6 +488,10 @@ os.makedirs(timing, exist_ok=True)
 with open(os.path.join(timing, "scene.json"), "w", encoding="utf-8") as stream:
     json.dump(timing_scene(), stream)
 game = kz3_fixture.write(os.path.join(src, "kz3"))
+skin = os.path.join(src, "skin")
+os.makedirs(skin, exist_ok=True)
+with open(os.path.join(skin, "scene.json"), "w", encoding="utf-8") as stream:
+    json.dump(skin_check.scene(), stream)
 level = test_rc_hd_level.write_level(os.path.join(src, "rc"), test_rc_hd_level.engine_blob(),
                                      test_rc_hd_level.vram_blob())
 
@@ -491,11 +502,23 @@ cli("kz3", "read", "kz3.level", os.path.join(game, "level.core"), os.path.join(p
     "--option", f"textures={os.path.join(src, 'tex-kz3')}")
 cli("rc1", "read", "rc.level", level, os.path.join(project, "rc1.glb"), "--option", "game=rc1",
     "--option", f"texture_dir={os.path.join(src, 'tex-rc1')}")
+cli("skin", "scene", os.path.join(skin, "scene.json"), os.path.join(project, "skin.glb"))
+
+# The two-joint skin's sampled poses, read from the export's own keys, for godot_check.gd to set on the skeleton.
+try:
+    poses = skin_check.gltf_poses(*glb.load(os.path.join(project, "skin.glb")))
+except (ValueError, KeyError, IndexError, OSError) as error:
+    poses = None
+    check(False, f"skin.glb: the sampled poses can't be read from the export ({error})")
+if poses is not None:
+    with open(os.path.join(project, "skin.poses.json"), "w", encoding="utf-8") as stream:
+        json.dump(poses, stream)
 
 with open(os.path.join(project, "project.godot"), "w", encoding="utf-8") as stream:
     stream.write('config_version=5\n\n[application]\n\nconfig/name="spindle-import-check"\n')
 shutil.copy(os.path.join(HERE, "godot_check.gd"), os.path.join(project, "godot_check.gd"))
 scenes = ["core.glb", "timing.glb", "kz3.glb", "rc1.glb"]
+scenes.append("skin.glb")
 run([godot, "--headless", "--path", project, "--import"], os.path.join(logs, "godot-import.log"))
 for name in scenes:
     problem = import_problem(name)
@@ -581,6 +604,20 @@ ties = [n for n in rc1 if n["class"] == "MeshInstance3D" and n["name"].startswit
 check(len(ties) == 2 and ties[0]["mesh"] and ties[0]["mesh"] == ties[1]["mesh"],
       f"rc1.glb: two Tie instances share one mesh: {[(t['name'], t['mesh']) for t in ties]}")
 check(all(isinstance(extras(t).get("source_matrix"), str) for t in ties), f"rc1.glb: Tie metadata {ties[:1]}")
+
+# The two-joint skin: Godot's own skeleton, skin and mesh arrays, posed at the sampled keys, against the reference.
+skinned = [n for n in result.get("skin.glb", {}).get("nodes", []) if "skin_check" in n]
+check(len(skinned) == 1, f"skin.glb: one skinned MeshInstance3D, found {len(skinned)}")
+if len(skinned) == 1:
+    try:
+        outcome = skin_check.check(skin_check.godot_view(skinned[0]["skin_check"]))
+    except (ValueError, KeyError, IndexError, TypeError) as error:
+        outcome = None
+        check(False, f"skin.glb: Godot's skin facts can't be read ({error}): {skinned[0]['skin_check']}"[:2000])
+    if outcome is not None:
+        for line in skin_check.report(outcome, "skin.glb (Godot)"):
+            print(line)
+        check(outcome["ok"], "skin.glb: Godot's import fails the two-joint skin check (lines above)")
 
 print(f"godot import: {'FAIL' if failures else 'PASS'} ({checks} checks, {len(failures)} failed)")
 sys.exit(1 if failures else 0)

@@ -191,6 +191,44 @@ times follow Blender's clock. This changes nothing at `fps_base` 1. When the pin
 timing suite (`tests/blender_timing.py`, flake check `timing`): an upstream fix to the exporter's `fps_base`
 conversion would make this workaround correct twice.
 
+## Skin check
+
+`tests/skin_check.py` checks one synthetic two-joint skin against an independent scalar reference, twice: in the
+exported glTF (`tests/blender_skin.py`, flake check `skin`) and as Godot imported it (the `godot-import` step). The
+rig is a parent joint away from the origin and a child turned 90 degrees, with vertices weighted wholly to each and
+one at 50/50, and one clip keying a bind, a midpoint and an endpoint pose.
+
+**Stages.** The check stops at the first stage that fails, so a pose that happens to look right never passes a skin
+whose structure or bind is wrong:
+1. **Structure:** the skin's joints are the rig's bones, under the skinned mesh's own armature, at the rig's rest
+   origins (binding); each joint's parent is the rig's and comes earlier in the joint list (parent order); every
+   joint index names a joint (joint range); each vertex's weights are non-negative and sum to 1 (weight sum); each
+   vertex's weights name the rig's bones in the rig's proportions (palette).
+2. **Bind:** in the mesh's space, each joint's rest transform times its inverse bind matrix is the identity.
+3. **Pose:** the vertex positions at the three keys match the reference.
+
+**The reference** reads only the rig: rigid transforms as a quaternion and a translation, composed and applied with
+plain vector math. The views read 4x4 matrices from what was stored: the glTF's nodes, `inverseBindMatrices`,
+`JOINTS_0`/`WEIGHTS_0` and keys, or Godot's Skeleton3D rests and parents, Skin binds and mesh arrays. Godot's posed
+positions are each bound bone's global pose from the Skeleton3D times the Skin's bind pose, blended by the mesh's
+weights: Godot's data and skeleton, not a read-back of its GPU skinning.
+
+**Poses are sampled at keys only.** A channel's value at a pose is its key at that time, or a value held between two
+equal keys (the rest keys of [Clip timing](#clip-timing)), never an interpolated one. Godot's skeleton is posed with
+those values directly, not through its imported clip, which Godot resamples at its import rate. The check makes no
+claim about clips beyond the three sampled poses.
+
+**Tolerance (experimental):** 0.00001, the largest absolute error allowed in a matrix element, a coordinate or a
+weight. Godot keeps skin weights as 16-bit fractions (0.5 becomes 0.4999924), so its side also allows 1/65535 per
+influence in weights and their sums, and that much of each posed position's length. With Godot 4.7.2 the 50/50
+vertex lands about 0.00002 off for that reason; the export itself is within about 0.0000001.
+
+**Controls.** Each of these copies of the export must be rejected by its own guard, before any pose is evaluated: a
+swapped palette (`JOINTS_0` naming the other joint), a transposed inverse bind matrix, an invalid joint index, a
+vertex with zero weights, one with weights summing to 0.5, a second valid-looking skeleton bound by mistake, and the
+joint list reordered child-first (which poses exactly right, and is still rejected). `tests/test_skin_check.py` runs
+the same controls on a glTF written straight from the reference, and faults in Godot's view, without Blender.
+
 ## Alpha cutoff
 
 glTF's `MASK` keeps a texel when its alpha is at least `alphaCutoff`. A material's `alpha_compare` says which test

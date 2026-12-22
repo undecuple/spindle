@@ -10,6 +10,13 @@ All notable changes to Spindle are recorded here. The format follows
   traceback), not as a codec error. ([#21])
 
 ### Tests
+- A two-joint skin check against an independent scalar reference: the exported glTF's joints, parent order, joint
+  indices, weights and palette, each rest transform times its inverse bind matrix against the identity, and the
+  vertex positions at a clip's bind, midpoint and endpoint keys; then the same in Godot's import, posed straight on
+  its skeleton. Seven controls (a swapped palette, a transposed matrix, an invalid joint index, zero or halved
+  weights, a wrongly bound second skeleton, a child joint before its parent) are each rejected by their own guard
+  before any pose is evaluated. The tolerance (0.00001) is experimental. It is the `skin` suite and part of the
+  `godot-import` step.
 - A Godot 4.7 import check of the exported scenes: the core fixture, one-second clips at 15, 30 and 60 fps, and the
   synthetic Killzone 3 and R&C HD levels are imported into a headless Godot and checked for shared meshes, extras as
   metadata, skin binds and skeleton bones, clip lengths and the sidecar. It is the `godot-import` step in the suite
