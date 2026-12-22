@@ -10,13 +10,17 @@ WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
 def load(path):
     """Return (json document, binary chunk)."""
     with open(path, "rb") as stream:
-        data = stream.read()
+        return parse(stream.read(), path)
+
+
+def parse(data, name="GLB bytes"):
+    """(json document, binary chunk) of GLB bytes already read."""
     magic, version, length = struct.unpack_from("<4sII", data, 0)
     if magic != b"glTF" or version != 2 or length != len(data):
-        raise ValueError(f"{path}: not a glTF 2.0 binary")
+        raise ValueError(f"{name}: not a glTF 2.0 binary")
     size, kind = struct.unpack_from("<I4s", data, 12)
     if kind != b"JSON":
-        raise ValueError(f"{path}: first chunk is not JSON")
+        raise ValueError(f"{name}: first chunk is not JSON")
     doc = json.loads(data[20:20 + size])
     rest = 20 + size
     binary = b""

@@ -191,6 +191,28 @@ times follow Blender's clock. This changes nothing at `fps_base` 1. When the pin
 timing suite (`tests/blender_timing.py`, flake check `timing`): an upstream fix to the exporter's `fps_base`
 conversion would make this workaround correct twice.
 
+**Interior keys and the import rate.** Godot 4.7 resamples each clip on a grid from 0 s at its import rate (default
+30 Hz), so a key between two grid points loses its value there, whatever the GLB holds: a 25 fps pulse peaking at
+0.04 s comes out at about 0.83 of its height at 30 Hz. Choosing the import rate is the importer's part. Spindle's
+part is to show that the GLB keeps every source key at its exact time and value, so that a rate can be chosen from
+the real key times. The timing suite checks this with three clips whose peak is an interior key off the 30 Hz grid:
+a 25 fps pulse (frames 0, 1, 3 and 25; the peak at 0.04 s), a 24 fps clip (peak at 7/24 s) and an NTSC clip at
+30000/1001 fps (peak at 13 frames, 0.433767 s; frame 30 is 1.001 s). An NTSC rate is kept as the exact fraction
+30000/1001: rounded to 30, its keys would move by up to a millisecond per second of clip.
+
+**Timing evidence (tests only).** Beside the GLB of each scene clock, the timing suite writes `timing-*.timing.json`:
+the schema `spindle-test/timing-evidence` version 1, the SHA-256 of the GLB's final bytes, and each clip's source rate
+(as a fraction, `[30000, 1001]`) and source key times in seconds, worked out from the scene, not from the export.
+Spindle's export writes no such file; this is evidence for the tests. `tests/timing_check.py` checks a GLB and its
+evidence in three stages and stops at the first that fails:
+1. **digest:** the evidence is of this schema and names the SHA-256 of these exact bytes. A report made for another
+   export is stale and refused before any time is read;
+2. **timestamps:** the evidence lists each clip at the source's rate and times, and the GLB's key times on each clip's
+   channel are finite, non-negative, strictly increasing, on the clip's own frame grid (counted from 0 s, within
+   0.00001 s) and the listed times;
+3. **peak:** each peak key is interior, holds its expected value (constants in `timing_check.py`, not read from the
+   scene) and is higher than both neighbouring keys.
+
 ## Skin check
 
 `tests/skin_check.py` checks one synthetic two-joint skin against an independent scalar reference, twice: in the
@@ -351,10 +373,18 @@ allows it, because a skinned mesh ignores its parent's transform.
 
 It makes 122 checks in all, covering every extension above.
 
-**Clip timing.** `tests/blender_timing.py` builds clips at 30, 60, 15 and 25 fps and a camera clip in one scene,
-once at 24 fps and once at 30 / 1.001 fps. It checks each clip's first and last glTF times, its duration,
-intermediate keys and their values, all 61 keys of a 60 fps clip, and the rest channels. `tests/blender_rc.py`
-checks that the R&C walk cycle's two keys at 15 fps are 1/15 s apart.
+**Clip timing.** `tests/blender_timing.py` builds clips at 30, 60, 15 and 25 fps, a camera clip and the three
+interior-peak clips (25, 24 and 30000/1001 fps) in one scene, once at 24 fps and once at 30 / 1.001 fps. It checks
+each clip's first and last glTF times, its duration, intermediate keys and their values, all 61 keys of a 60 fps
+clip, and the rest channels. Then it writes each export's timing evidence and runs the evidence check over all eight
+clips (see [Clip timing](#clip-timing)). Four must-fail controls are each refused by their own guard, with the later
+stages not evaluated: the scene exported with the 25 fps peak flattened in the source (peak), a key moved off its
+25 fps grid and two keys swapped out of order in the exported bytes (timestamps), and the good export's evidence
+checked against the flattened export (digest). The tampered bytes stay in memory. `tests/test_timing_check.py` runs
+the same check without Blender, on a GLB written straight from the source: the fixture's times by hand, a 30 Hz bake
+of the pulse missing its peak, the same controls, a peak 0.01 low, a report with a wrong time or an NTSC rate rounded
+to 30, and a missing clip. `tests/blender_rc.py` checks that the R&C walk cycle's two keys at 15 fps are 1/15 s
+apart.
 
 **The installed add-on.** `tests/blender_addon.py` builds the extension zip, installs it into a throwaway Blender
 profile and, in a second Blender, imports synthetic files through the installed *Game file* operator: every R&C

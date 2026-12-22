@@ -2,13 +2,21 @@
 
     blender -b --factory-startup --python-exit-code 1 -P tests/blender_timing.py -- OUT_FOLDER
 
-One synthetic scene holds skeletal clips at 30, 60, 15 and 25 fps and a camera clip at 30 fps. It is built twice:
-in a factory scene (24 fps) and in a scene at 30 / 1.001 fps (NTSC, fps_base not 1). Each time the suite checks the
-Blender keys (source seconds on Blender's clock) and the exported GLB's sampler times and values: first and last
-times, intermediate keys, every key of a clip that changes every frame, each clip's duration (Godot takes the
-last key's time as the animation's length) and the source rate in the animation's extras. Fails (exit 1) on the
-first wrong value. Writes OUT_FOLDER/timing-*.glb.
+One synthetic scene holds skeletal clips at 30, 60, 15 and 25 fps and a camera clip at 30 fps, and three clips with
+an interior peak off the 30 Hz grid (tests/timing_check.py): a 25 fps pulse, a 24 fps clip and an NTSC clip at
+30000/1001 fps. It is built twice: in a factory scene (24 fps) and in a scene at 30 / 1.001 fps (NTSC, fps_base not
+1). Each time the suite checks the Blender keys (source seconds on Blender's clock) and the exported GLB's sampler
+times and values: first and last times, intermediate keys, every key of a clip that changes every frame, each clip's
+duration (Godot takes the last key's time as the animation's length) and the source rate in the animation's extras.
+Then it writes the export's timing evidence (each clip's source rate and key times, bound to the GLB's SHA-256) and
+runs tests/timing_check.py over the GLB and the evidence: every clip's keys on its own frame grid, in order and at the
+source times, and each peak in place. Four must-fail controls follow, each refused by its own guard: the same scene
+exported with the 25 fps peak flattened in the source (peak), a key moved off its grid and keys swapped out of order
+in the exported bytes (timestamps), and the evidence of one export checked against another export (digest). Fails
+(exit 1) on the first wrong value. Writes OUT_FOLDER/timing-*.glb and OUT_FOLDER/timing-*.timing.json; the tampered
+bytes of the controls stay in memory.
 """
+import json
 import math
 import os
 import sys
@@ -20,6 +28,7 @@ sys.path.insert(0, HERE)
 import bpy  # noqa: E402
 
 import glb  # noqa: E402
+import timing_check  # noqa: E402
 from spindle.core import build, export  # noqa: E402
 
 checks = 0
@@ -50,11 +59,17 @@ CLIPS = {
     "turn15": {"fps": 15, "start": 0.0, "end": 1.0},
     "late25": {"fps": 25, "start": 0.2, "end": 1.2},
     "dolly30": {"fps": 30, "start": 0.0, "end": 1.0},
+    # The interior-peak clips (tests/timing_check.py): their peaks fall between points of Godot's default 30 Hz grid.
+    "pulse25": {"fps": 25, "start": 0.0, "end": 1.0},
+    "film24": {"fps": 24, "start": 0.0, "end": 1.0},
+    "ntsc30": {"fps": 30000 / 1001, "start": 0.0, "end": 1.001},
 }
+SKELETAL = ("sway30", "jitter60", "turn15", "late25", "pulse25", "film24", "ntsc30")
 
 
-def scene():
-    """Y-up, so the glTF values equal the source values: rest frames are identity rotations."""
+def scene(flatten=()):
+    """Y-up, so the glTF values equal the source values: rest frames are identity rotations. A peak clip named in
+    flatten loses its peak in the source (timing_check.peak_animations)."""
     return {
         "schema": "spindle/scene", "version": 1, "name": "timing", "units": {"up": "Y", "scale": 1.0},
         "skeletons": [{"name": "chain", "bones": [
@@ -75,7 +90,7 @@ def scene():
                 {"bone": "arm", "frames": [5, 30], "scale": [[1, 1, 1], [2, 2, 2]]}]},
             {"name": "dolly30", "object": 1, "fps": 30, "tracks": [
                 {"frames": [0, 9, 30], "location": [[0, 1, 5], [1, 1, 5], [3, 1, 5]]}]},
-        ],
+        ] + timing_check.peak_animations(flatten),
         "objects": [
             {"name": "rig", "skeleton": 0},
             {"name": "cam", "camera": {"yfov": 0.8}, "translation": [0, 1, 5]},
@@ -91,6 +106,9 @@ KEYS = {
                                    (1.0, (0, 0, 0, 1))]),
     "late25": ("arm", "scale", [(0.2, (1, 1, 1)), (1.2, (2, 2, 2))]),
     "dolly30": ("cam", "translation", [(0.0, (0, 1, 5)), (0.3, (1, 1, 5)), (1.0, (3, 1, 5))]),
+    "pulse25": ("root", "translation", [(0.0, (0, 0, 0)), (0.04, (1, 0, 0)), (0.12, (0, 0, 0)), (1.0, (0.5, 0, 0))]),
+    "film24": ("root", "translation", [(0.0, (0, 0, 0)), (7 / 24, (0, 3, 0)), (1.0, (0, 1, 0))]),
+    "ntsc30": ("root", "translation", [(0.0, (0, 0, 0)), (13 * 1001 / 30000, (0, 0, 2)), (1.001, (0, 0, 1))]),
 }
 
 
@@ -161,7 +179,7 @@ def run(label, fps, fps_base):
             ok = same_rotation(got, expected) if path_name == "rotation" else close(got, expected)
             check(ok, f"{label}: {name} at {seconds:.6f} s is {got}, expected {expected}")
     # Every skeletal clip poses the whole skeleton: bones and paths a clip doesn't key hold their rest values.
-    for name in ("sway30", "jitter60", "turn15", "late25"):
+    for name in SKELETAL:
         paths = {(names[c["target"]["node"]], c["target"]["path"]) for c in animations[name]["channels"]}
         check(paths == {(b, p) for b in ("root", "arm") for p in ("translation", "rotation", "scale")},
               f"{label}: {name} channels {sorted(paths)}")
@@ -174,8 +192,67 @@ def run(label, fps, fps_base):
     check(max(len(r) for r in rows) == 61, f"{label}: jitter60 keeps all 61 keys ({[len(r) for r in rows]})")
     walk = [t[0] for t in glb.accessor(doc, binary, animations["turn15"]["samplers"][0]["input"])]
     check(abs((walk[1] - walk[0]) - 1 / 3) <= TOLERANCE, f"{label}: turn15 key interval {walk[1] - walk[0]:.6f} s")
-    rates = ", ".join(f"{n} at {c['fps']} fps" for n, c in CLIPS.items())
+    rates = ", ".join(f"{n} at {c['fps']:g} fps" for n, c in CLIPS.items())
     print(f"{label}: scene at {rate:.4f} fps; {rates}: ok")
+    evidence_checks(label, path)
+    flattened_control(label, fps, fps_base)
+
+
+def plan():
+    """The source schedule of every clip in the scene, each on the channel KEYS names."""
+    return timing_check.schedule(scene()["animations"], {name: KEYS[name][:2] for name in CLIPS})
+
+
+def evidence_checks(label, path):
+    """The export's timing evidence beside the GLB, checked with the GLB; then the controls that need no new export."""
+    with open(path, "rb") as stream:
+        data = stream.read()
+    report = timing_check.evidence(data, plan())
+    with open(path[:-len(".glb")] + ".timing.json", "w", encoding="utf-8") as stream:
+        stream.write(timing_check.dumps(report))
+    result = timing_check.check(data, report, plan())
+    check(result["ok"], timing_check.report_text(result, label))
+    print(timing_check.report_text(result, label) + f" over {len(report['clips'])} clips")
+    # Bad timestamps in the exported bytes, each with evidence made fresh for those bytes: refused by timestamps.
+    off = timing_check.rewrite(data, "pulse25", "root", "translation", "input", lambda rows: rows[:-1] + [[0.99]])
+    rejected(label, "a key off the 25 fps grid", off, timing_check.evidence(off, plan()), "timestamps",
+             "pulse25: key at 0.990000 s is off the 25 fps grid")
+    swapped = timing_check.rewrite(data, "film24", "root", "translation", "input",
+                                   lambda rows: rows[:-2] + [rows[-1], rows[-2]])
+    rejected(label, "keys out of order", swapped, timing_check.evidence(swapped, plan()), "timestamps",
+             "film24: key 2 at 0.291667 s is out of order")
+
+
+def rejected(label, what, data, report, guard, text):
+    """A control: refused, by guard alone, with a problem naming text; the stages after its own not evaluated."""
+    result = timing_check.check(data, report, plan())
+    problems = " ".join(result["failed"].get(guard, []))
+    check(not result["ok"] and sorted(result["failed"]) == [guard] and text in problems,
+          f"{label}: {what} should be refused by {guard}:\n" + timing_check.report_text(result, label))
+    stages = [s for s, guards in timing_check.STAGES]
+    own = next(s for s, guards in timing_check.STAGES if guard in guards)
+    later = stages[stages.index(own) + 1:]
+    check(all(result["stages"][s] == "not evaluated" for s in later), f"{label}: {what}: {result['stages']}")
+    print(f"{label}: control {what}: refused by {guard} ({text})")
+
+
+def flattened_control(label, fps, fps_base):
+    """The same scene with the 25 fps peak flattened in the source, built and exported for real: its evidence is
+    fresh and its times are right, so only peak refuses it. The evidence of the good export, checked against these
+    bytes, is refused by digest (a stale report)."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    render = bpy.context.scene.render
+    render.fps, render.fps_base = fps, fps_base
+    collection = build.build(scene(flatten=("pulse25",)), out)
+    path = os.path.join(out, f"timing-{label}-flat.glb")
+    export.export_gltf(path, collection, export_cameras=True)
+    with open(path, "rb") as stream:
+        data = stream.read()
+    rejected(label, "a flattened source peak", data, timing_check.evidence(data, plan()), "peak",
+             "pulse25: the peak at 0.040000 s is 0, expected 1")
+    with open(os.path.join(out, f"timing-{label}.timing.json"), encoding="utf-8") as stream:
+        stale = json.load(stream)
+    rejected(label, "a stale report", data, stale, "digest", "stale report")
 
 
 out = sys.argv[sys.argv.index("--") + 1] if "--" in sys.argv else os.path.join(HERE, "..", "local", "timing")
