@@ -150,6 +150,8 @@ class Usage(unittest.TestCase):
 FAKE_STEP = r"""
 import os, signal, subprocess, sys, time
 mode = os.environ.get("FAKE_MODE", "")
+if mode == "fail":
+    sys.exit(3)
 if mode == "stubborn":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 grand = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
@@ -161,15 +163,37 @@ if mode != "leave":
 """
 
 # run.main with the inventory cut down to that one step (as the core step, so no Blender and no validator).
-# $FAKE_GRACE shortens the stop's grace where run.py reads STOP_GRACE at stop time.
+# $FAKE_GRACE shortens the stop's grace where run.py reads STOP_GRACE at stop time. $FAKE_STOP_AT=N: a stop signal
+# arrives just before the N-th time the runner holds signals (1: the start; 2: the timeout's stop or the check for
+# leftovers), the way the signal handler raises it. $FAKE_NO_PRCTL: prctl returns -1.
 DRIVER = r"""
-import os, sys
+import contextlib, os, signal, sys
 sys.path.insert(0, %r)
 import run, suites
 run.CORE_CMD = [%r]
 run.suites.steps = lambda tests=None: [suites.Step("fake", "unit", [], [])]
 if os.environ.get("FAKE_GRACE"):
     run.STOP_GRACE = float(os.environ["FAKE_GRACE"])
+if os.environ.get("FAKE_STOP_AT"):
+    real_held, holds = run._held, []
+
+    @contextlib.contextmanager
+    def held():
+        holds.append(1)
+        if len(holds) == int(os.environ["FAKE_STOP_AT"]):
+            run._Signals.pending, run._Signals.raised = signal.SIGTERM, True
+            raise run.Stopped(signal.SIGTERM)
+        with real_held():
+            yield
+    run._held = held
+if os.environ.get("FAKE_NO_PRCTL"):
+    import ctypes
+
+    class NoPrctl:
+        @staticmethod
+        def prctl(*a):
+            return -1
+    ctypes.CDLL = lambda *a, **k: NoPrctl()
 sys.exit(run.main(sys.argv[1:]))
 """
 
@@ -194,11 +218,24 @@ def no_core():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
-def kill_group(pgid):
+def pgrp(pid):
+    """The process group of a live process, from /proc; None when it is gone, a zombie or can't be read."""
     try:
-        os.killpg(pgid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+        with open(f"/proc/{pid}/stat") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return None
+    return None if fields[0] == "Z" else int(fields[2])
+
+
+def kill_group(pgid, pids):
+    """SIGKILL the process group pgid, but only while one of pids (processes this test started or recorded) is still
+    alive in it: a group whose id was reused by someone else is never signalled."""
+    if any(pgrp(p) == pgid for p in pids):
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 @unittest.skipIf(os.name == "nt", "process groups and POSIX signals; run.py's Windows branch has its own tests")
@@ -210,22 +247,23 @@ class Stop(unittest.TestCase):
         with open(self.step, "w") as f:
             f.write(FAKE_STEP)
         self.pids = os.path.join(self.tmp, "pids")
+        self.out = os.path.join(self.tmp, "out")
 
-    def start(self, *args, **extra):
+    def start(self, *args, preexec=None, **extra):
         env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}
         env.update(extra, FAKE_PIDS=self.pids)
-        out = os.path.join(self.tmp, "out")
-        proc = subprocess.Popen([sys.executable, "-c", DRIVER % (HERE, self.step), "--out", out] + list(args),
+        proc = subprocess.Popen([sys.executable, "-c", DRIVER % (HERE, self.step), "--out", self.out] + list(args),
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, start_new_session=True,
-                                cwd=self.tmp, preexec_fn=no_core)
-        self.addCleanup(kill_group, proc.pid)  # the runner's own session, started here
+                                cwd=self.tmp, preexec_fn=preexec or no_core)
+        # The runner's own session, started here, while the runner is not yet reaped.
+        self.addCleanup(lambda: kill_group(proc.pid, [proc.pid] if proc.returncode is None else []))
         return proc
 
     def finish(self, proc, timeout=60):
         try:
             data, _ = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            kill_group(proc.pid)  # the session this test started; the leader is still running
+            kill_group(proc.pid, [proc.pid])  # the session this test started; the runner is still running
             data, _ = proc.communicate()
             self.fail(f"run.py still ran after {timeout} s:\n{data.decode('utf-8', 'replace')[-3000:]}")
         return proc.returncode, data.decode("utf-8", "replace")
@@ -237,8 +275,9 @@ class Stop(unittest.TestCase):
         self.assertTrue(os.path.isfile(self.pids), "the step never started")
         with open(self.pids) as f:
             pids = [int(x) for x in f.read().split()]
-        # The step's own session (its leader's PID is the group's id): stopped after the test, whatever happened.
-        self.addCleanup(kill_group, pids[0])
+        # The step's own session (its leader's PID is the group's id): stopped after the test while the leader or
+        # its child is still in it, whatever happened.
+        self.addCleanup(kill_group, pids[0], pids)
         return pids
 
     def assertGone(self, pids, seconds=15):
@@ -280,7 +319,50 @@ class Stop(unittest.TestCase):
         os.kill(proc.pid, signal.SIGTERM)
         rc, text = self.finish(proc)
         self.assertEqual(rc, 128 + signal.SIGTERM, text)
-        self.assertGone(pids[:1], 5)
+        # The child ignores TERM too (it inherited that): only the group's KILL, which the held stop still sends,
+        # ends it. Unheld, the runner exits mid-stop and the kernel kills the leader alone (PR_SET_PDEATHSIG).
+        self.assertGone(pids, 5)
+
+    def test_a_signal_at_a_handoff_still_stops_the_step(self):
+        # A stop signal after the wait ended and before the stop or the leftover check took charge of the step.
+        for case, args, extra in (("after a timeout", ("--timeout", "1"), {}),
+                                  ("after the leader exited", (), {"FAKE_MODE": "leave"})):
+            with self.subTest(case=case):
+                if os.path.exists(self.pids):
+                    os.remove(self.pids)  # this test's own record of the previous case
+                proc = self.start(*args, FAKE_STOP_AT="2", **extra)
+                pids = self.step_pids(proc)
+                rc, text = self.finish(proc)
+                self.assertEqual(rc, 128 + signal.SIGTERM, text)
+                self.assertGone(pids, 10)
+
+    def test_an_ignored_sigchld_from_the_caller_does_not_hide_a_failure(self):
+        def ignore_sigchld():
+            no_core()
+            signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        rc, text = self.finish(self.start(preexec=ignore_sigchld, FAKE_MODE="fail"))
+        self.assertEqual(rc, 1, text)
+        self.assertIn("FAIL fake", text)
+
+    def test_a_step_log_that_is_a_link_is_refused(self):
+        decoy = os.path.join(self.tmp, "decoy-log")
+        with open(decoy, "w") as f:
+            f.write("keep me")
+        os.makedirs(self.out)
+        os.symlink(decoy, os.path.join(self.out, "fake.log"))
+        rc, text = self.finish(self.start(FAKE_MODE="fail"))
+        self.assertEqual(rc, 2, text)
+        self.assertIn("fake.log", text)
+        with open(decoy) as f:
+            self.assertEqual(f.read(), "keep me", "the step's log was written through a link")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "PR_SET_PDEATHSIG is Linux's")
+    def test_a_failed_prctl_warns_and_the_step_goes_on(self):
+        rc, text = self.finish(self.start(FAKE_MODE="leave", FAKE_NO_PRCTL="1"))
+        self.assertEqual(rc, 0, text)
+        self.assertGone(self.step_pids())
+        with open(os.path.join(self.out, "fake.log"), encoding="utf-8", errors="replace") as f:
+            self.assertIn("PR_SET_PDEATHSIG failed", f.read())
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "PR_SET_PDEATHSIG is Linux's")
     def test_a_killed_runner_takes_its_step_leader_down(self):
@@ -329,6 +411,34 @@ sys.exit(run.main(sys.argv[1:]))
 """
 
 
+GLB_STEP = r"""
+import os, sys
+open(os.path.join(sys.argv[-1], "x.glb"), "wb").close()
+"""
+
+
+@unittest.skipIf(os.name == "nt", "the step's path is reached through tests/..; POSIX paths")
+class ValidatorLog(unittest.TestCase):
+    def test_a_validator_log_that_is_a_link_is_refused(self):
+        tmp = tempfile.mkdtemp(prefix="spindle-run-vlog-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        step, out, decoy = (os.path.join(tmp, n) for n in ("step.py", "out", "decoy-log"))
+        with open(step, "w") as f:
+            f.write(GLB_STEP)
+        with open(decoy, "w") as f:
+            f.write("keep me")
+        os.makedirs(out)
+        os.symlink(decoy, os.path.join(out, "record.gltf-validator.log"))
+        env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}
+        env.update(FAKE_KIND="script", SPINDLE_GLTF_VALIDATOR=tmp)
+        res = subprocess.run([sys.executable, "-c", RECORD_DRIVER % (HERE, step, step), "--out", out], env=env,
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+        self.assertIn("record.gltf-validator.log", res.stdout + res.stderr)
+        with open(decoy) as f:
+            self.assertEqual(f.read(), "keep me", "the validator's log was written through a link")
+
+
 @unittest.skipIf(os.name == "nt", "the step's path is reached through tests/..; POSIX paths")
 class PrivateHome(unittest.TestCase):
     def test_every_step_and_the_version_check_get_a_private_home(self):
@@ -352,13 +462,37 @@ class PrivateHome(unittest.TestCase):
                 for path in [record] + ([record + ".version"] if kind == "blender" else []):
                     with open(path) as f:
                         got = json.load(f)
+                    # The step's private home is under OUT; the version check's is a throwaway folder of its own.
+                    base = os.path.realpath(out if path == record else tempfile.gettempdir())
                     for key in RECORDED:
-                        value = got[key]
-                        inside = bool(value) and not os.path.relpath(os.path.realpath(value),
-                                                                      os.path.realpath(tmp)).startswith("decoy")
-                        self.assertTrue(inside, f"{os.path.basename(path)}: ran with {key}={value}, a caller's folder")
+                        value = os.path.realpath(got[key] or "/")
+                        inside = os.path.commonpath([value, base]) == base and (
+                            path == record or "spindle-blender-version-" in value)
+                        self.assertTrue(inside, f"{os.path.basename(path)}: ran with {key}={got[key]}, not in "
+                                                f"{'OUT' if path == record else 'its own folder'}")
+                        self.assertNotIn(os.path.realpath(os.path.join(tmp, "decoy")), value)
                     for key in BLENDER_VARS:
                         self.assertIsNone(got[key], f"{os.path.basename(path)}: ran with {key}={got[key]}")
+
+
+class Signals(unittest.TestCase):
+    def test_sigbreak_is_a_stop_signal_where_it_exists(self):
+        code = ("import signal, sys; sys.path.insert(0, %r); signal.SIGBREAK = signal.SIGUSR1; import run; "
+                "print(signal.SIGUSR1 in run.STOP_SIGNALS)" % HERE)
+        res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+        self.assertEqual(res.stdout.strip(), "True", res.stderr)
+
+    def test_a_reaped_step_is_never_signalled(self):
+        class Reaped:
+            pid = 2 ** 31 - 1  # not a process; killpg is a stand-in here anyway
+            returncode = 0
+
+            def wait(self, timeout=None):
+                return 0
+
+        with mock.patch.object(run, "WINDOWS", False), mock.patch.object(run.os, "killpg") as killpg:
+            run.stop_step(Reaped(), grace=0)
+        killpg.assert_not_called()
 
 
 class StartThread(unittest.TestCase):
@@ -382,6 +516,7 @@ class StartThread(unittest.TestCase):
 class FakeWindowsStep:
     """A stand-in for a Windows step's Popen: alive until taskkill or kill ends it; CTRL_BREAK fails (no console)."""
     pid = 4321
+    returncode = None
 
     def __init__(self, calls):
         self.calls, self.alive = calls, True
