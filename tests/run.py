@@ -28,18 +28,26 @@ shipped). $SPINDLE_GLTF_VALIDATOR (set by the Nix shell) names an unpacked copy;
 once into the user's cache folder ($XDG_CACHE_HOME/spindle, ~/Library/Caches/spindle or %LOCALAPPDATA%\\spindle)
 and its SHA-512 checked against the pin before it is unpacked. It runs with the system's Node.js.
 
+Each step's log is OUT/<name>.log (its validator's OUT/<name>.gltf-validator.log), opened with O_NOFOLLOW: a log
+path that is a link or not a regular file is refused (exit 2) and never written through.
+
 Each step runs in a process group of its own (a new session; on Windows a new process group), started from the main
 thread. A step that runs longer than --timeout seconds (default 3600; 0 for none) is stopped and fails. Stopping a
 step means its group, by the group's own id: SIGTERM, up to 10 seconds for the group to empty, then SIGKILL; nothing
-outside the group is ever signalled. When a step's leader exits, anything it left running in its group is stopped
-the same way and named in the step's line (its PID stays reserved until then: the leader is reaped last). On SIGTERM,
-SIGINT (Ctrl+C), SIGHUP or SIGQUIT the runner stops the running step, keeps the outputs and exits 128 + the signal;
-a signal that arrives while a step is being started or stopped is held until that is done. On Linux a step's leader
-also gets SIGKILL from the kernel if the runner dies without stopping it (even by SIGKILL; PR_SET_PDEATHSIG); what
-the leader started is not reached that way, and other systems have no such guard. Elsewhere than Linux the group's
-members can't be listed, so the leader's exit stands for the group's and leftovers are not counted. On Windows
-(untested there) a stop is `taskkill /T /F` on the step's PID while the leader is alive, else a CTRL_BREAK_EVENT and
-a kill of the leader, and a leader that exited is not followed further.
+outside the group is ever signalled, and a step already reaped is never signalled again. When a step's leader exits,
+anything it left running in its group is stopped the same way and named in the step's line (its PID stays reserved
+until then: the leader is reaped last). On SIGTERM, SIGINT (Ctrl+C), SIGHUP or SIGQUIT (SIGBREAK where there is one)
+the runner stops the running step, keeps the outputs and exits 128 + the signal; a signal that arrives while a step
+is being started or stopped is held until that is done, and one that arrives between those (after the wait, before a
+stop took charge) still stops the step on the way out. The runner sets SIGCHLD to its default while it runs (an
+ignored SIGCHLD, inherited from its caller, would hide the steps' exit codes) and restores it after. On Linux a step's
+leader also gets SIGKILL from the kernel if the runner dies without stopping it (even by SIGKILL; PR_SET_PDEATHSIG,
+which reaches the leader only: what the leader started is not reached that way); if prctl fails, the step's log
+says so and the step runs without that guard. Other systems have no such guard. Elsewhere than Linux (macOS) the
+group's members can't be listed, so the leader's exit stands for the group's: leftovers are not counted, and what a
+leader left running gets SIGTERM and then SIGKILL at once, with no grace. On Windows (untested there) a stop is
+`taskkill /T /F` on the step's PID while the leader is alive, else a CTRL_BREAK_EVENT and a kill of the leader, a
+leader that exited is not followed further, and a log is checked for a link before it is opened (no O_NOFOLLOW).
 
 tests/run.sh runs this inside the Nix shell. Naming suites (roundtrip, tools, rc, ..., core, kz3-cli) runs only
 those. Prints PASS, FAIL or SKIP per step and one verdict line. Exit codes: 0 all passed, 1 a step failed or timed
@@ -54,6 +62,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -89,6 +98,12 @@ STOP_SIGNALS = tuple(getattr(signal, n) for n in ("SIGTERM", "SIGINT", "SIGHUP",
 # Variables that point Blender at the user's own folders; a step's private environment drops them.
 BLENDER_USER_VARS = ("BLENDER_USER_CONFIG", "BLENDER_USER_SCRIPTS", "BLENDER_USER_RESOURCES",
                      "BLENDER_USER_EXTENSIONS", "BLENDER_USER_DATAFILES")
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+
+
+class Refused(Exception):
+    """Something the runner won't write to or through (a log that is a link); main exits 2."""
 
 
 class Stopped(Exception):
@@ -102,10 +117,12 @@ class Stopped(Exception):
 class _Signals:
     """The runner's signal state. A stop signal raises Stopped at once, except while a step is being started or
     stopped: then it is held (a flag, not a blocked signal mask, which the step would inherit) and raised when that
-    is done, so a start is never left half-tracked and a stop always gets to its KILL."""
+    is done, so a start is never left half-tracked and a stop always gets to its KILL. `live` is the running step
+    that no stop has taken charge of yet: main stops it when Stopped reaches it."""
     pending = None
     raised = False
     depth = 0
+    live = None
 
 
 def _on_signal(signum, frame):
@@ -246,7 +263,8 @@ def _die_with_runner():
     """Linux: a preexec function that has the kernel SIGKILL the step when the runner dies, even by SIGKILL
     (PR_SET_PDEATHSIG). The signal follows the thread that started the step, so steps start from the main thread
     only. It reaches the step's leader only; what the leader started is in the step's group and is stopped with it
-    whenever the runner can still act. None elsewhere, or when prctl can't be found."""
+    whenever the runner can still act. If prctl fails, a warning goes to the step's log and the step runs on. None
+    elsewhere, or when prctl can't be found."""
     if not sys.platform.startswith("linux"):
         return None
     try:
@@ -257,7 +275,8 @@ def _die_with_runner():
     runner = os.getpid()
 
     def preexec():
-        prctl(1, int(signal.SIGKILL), 0, 0, 0)  # PR_SET_PDEATHSIG
+        if prctl(1, int(signal.SIGKILL), 0, 0, 0) != 0:  # PR_SET_PDEATHSIG
+            os.write(2, b"run: warning: PR_SET_PDEATHSIG failed; this step won't die with the runner\n")
         if os.getppid() != runner:  # the runner died before that took effect
             os._exit(125)
     return preexec
@@ -341,7 +360,10 @@ def _stop_windows(proc, grace):
 def stop_step(proc, grace=None):
     """Stop a step's process group by the group's own id (its leader's PID): TERM, up to grace seconds (STOP_GRACE)
     for the group to empty, then KILL; then reap the leader. Signals nothing outside that group. Where /proc can't
-    be read, the leader's exit stands for the group's. Call it with signals held (_held)."""
+    be read, the leader's exit stands for the group's. A step already reaped is left alone: its group id may belong
+    to someone else by now. Call it with signals held (_held)."""
+    if proc.returncode is not None:
+        return
     grace = STOP_GRACE if grace is None else grace
     if WINDOWS:
         _stop_windows(proc, grace)
@@ -364,29 +386,49 @@ def stop_step(proc, grace=None):
     proc.wait()
 
 
+def open_log(log):
+    """A step's log for writing: O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW (on Windows, which has no O_NOFOLLOW, after a
+    check that it is no link). A link or anything but a regular file is refused (Refused), never written through."""
+    if not NOFOLLOW and os.path.islink(log):
+        raise Refused(f"the log {log} is a link; nothing was written through it")
+    try:
+        fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | NOFOLLOW | NONBLOCK, 0o644)
+    except OSError as error:
+        raise Refused(f"can't write the log {log} ({error}); a link is never written through") from None
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise Refused(f"the log {log} is not a regular file")
+    return os.fdopen(fd, "w")
+
+
 def run_step(name, cmd, log, env, cwd=ROOT, timeout=None):
     """Run one step into its log. Returns (exit code, seconds, note): the code is None when the step ran past
     timeout and was stopped; the note says what was stopped. After the leader exits, anything it left running in
-    its group is stopped too. A stop signal (Stopped) stops the step's group before it propagates."""
+    its group is stopped too. A stop signal (Stopped) stops the step's group before it propagates; until a stop has
+    taken charge, the step is _Signals.live, so main stops it if Stopped comes from between those points."""
     t0 = time.monotonic()
     note = ""
-    with open(log, "w") as f:
+    with open_log(log) as f:
         proc = None
         try:
             with _held():
                 proc = start_step(cmd, cwd, env, f)
+                _Signals.live = proc
             _wait_leader(proc, timeout)
         except subprocess.TimeoutExpired:
             with _held():
+                _Signals.live = None  # this stop is in charge of the step now
                 stop_step(proc)
             f.write(f"\nrun: {name} ran past {timeout:g} s and was stopped\n")
             return None, time.monotonic() - t0, f"timed out after {timeout:g} s"
         except BaseException:
             if proc is not None:
                 with _held():
+                    _Signals.live = None
                     stop_step(proc)
             raise
         with _held():
+            _Signals.live = None
             left = [] if WINDOWS else group_members(proc.pid)
             if left is None or left:
                 stop_step(proc)
@@ -421,11 +463,20 @@ def main(argv=None):
     if threading.current_thread() is not threading.main_thread():
         print("run: run.py runs from the main thread only", file=sys.stderr)
         return 2
-    _Signals.pending, _Signals.raised, _Signals.depth = None, False, 0
+    _Signals.pending, _Signals.raised, _Signals.depth, _Signals.live = None, False, 0, None
     saved = {sig: signal.signal(sig, _on_signal) for sig in STOP_SIGNALS}
+    if hasattr(signal, "SIGCHLD"):  # an ignored SIGCHLD, inherited from the caller, would hide the steps' exit codes
+        saved[signal.SIGCHLD] = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     try:
         return run_steps(args, steps, chosen)
+    except Refused as error:
+        print(f"run: {error}", file=sys.stderr)
+        return 2
     except Stopped as stopped:
+        proc, _Signals.live = _Signals.live, None
+        if proc is not None and proc.returncode is None:  # Stopped came before a stop took charge of the step
+            with _held():
+                stop_step(proc)
         name = signal.Signals(stopped.signum).name
         print(f"run: stopped by {name}; the running step and what it started were stopped; outputs kept",
               file=sys.stderr)
