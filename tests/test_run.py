@@ -1,14 +1,18 @@
 """tests/run.py, the runner without Nix, agrees with nix/flake.nix: the same suites, commands and validator pin.
-Also its validator download and refusals, offline. Standard library only; no Blender needed."""
+Also its validator download and refusals, offline, and how it stops a step: on a step timeout and on SIGTERM or SIGINT
+it stops the step and everything the step started, and nothing else. Standard library only; no Blender needed."""
 import base64
 import hashlib
 import io
 import os
 import re
 import shutil
+import signal
+import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -135,6 +139,101 @@ class Usage(unittest.TestCase):
         finally:
             if saved is not None:
                 os.environ["SPINDLE_BLENDER"] = saved
+
+
+# A step that starts a child of its own, records both PIDs, and sleeps: what a Blender or Godot step looks like.
+FAKE_STEP = r"""
+import os, subprocess, sys, time
+grand = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+with open(os.environ["FAKE_PIDS"] + ".tmp", "w") as f:
+    f.write(f"{os.getpid()} {grand.pid}")
+os.replace(os.environ["FAKE_PIDS"] + ".tmp", os.environ["FAKE_PIDS"])
+time.sleep(30)
+"""
+
+# run.main with the inventory cut down to that one step (as the core step, so no Blender and no validator).
+DRIVER = r"""
+import sys
+sys.path.insert(0, %r)
+import run, suites
+run.CORE_CMD = [%r]
+run.suites.steps = lambda tests=None: [suites.Step("fake", "unit", [], [])]
+sys.exit(run.main(sys.argv[1:]))
+"""
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:  # a zombie still answers kill 0, but it has exited
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return True
+
+
+@unittest.skipIf(os.name == "nt", "process groups and POSIX signals; run.py's Windows branch is documented there")
+class Stop(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="spindle-run-stop-")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.step = os.path.join(self.tmp, "step.py")
+        with open(self.step, "w") as f:
+            f.write(FAKE_STEP)
+        self.pids = os.path.join(self.tmp, "pids")
+
+    def start(self, *args):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}
+        env["FAKE_PIDS"] = self.pids
+        out = os.path.join(self.tmp, "out")
+        return subprocess.Popen([sys.executable, "-c", DRIVER % (HERE, self.step), "--out", out] + list(args),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+
+    def finish(self, proc, timeout=60):
+        try:
+            data, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)  # the group this test started; the leader is still running
+            data, _ = proc.communicate()
+            self.fail(f"run.py still ran after {timeout} s:\n{data.decode('utf-8', 'replace')[-3000:]}")
+        return proc.returncode, data.decode("utf-8", "replace")
+
+    def step_pids(self):
+        with open(self.pids) as f:
+            return [int(x) for x in f.read().split()]
+
+    def assertGone(self, pids, seconds=15):
+        end = time.monotonic() + seconds
+        while any(alive(p) for p in pids) and time.monotonic() < end:
+            time.sleep(0.1)
+        self.assertEqual([p for p in pids if alive(p)], [], "the step or its child is still running")
+
+    def test_a_step_timeout_stops_the_step_and_what_it_started(self):
+        rc, text = self.finish(self.start("--timeout", "2"))
+        self.assertEqual(rc, 1, text)
+        self.assertIn("timed out after 2 s", text)
+        self.assertGone(self.step_pids())
+
+    def test_sigterm_and_sigint_stop_the_step_group_and_exit_non_zero(self):
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signal=sig.name):
+                if os.path.exists(self.pids):
+                    os.remove(self.pids)
+                proc = self.start()
+                end = time.monotonic() + 60
+                while not os.path.isfile(self.pids) and proc.poll() is None and time.monotonic() < end:
+                    time.sleep(0.05)
+                self.assertTrue(os.path.isfile(self.pids), "the step never started")
+                pids = self.step_pids()
+                os.kill(proc.pid, sig)
+                rc, text = self.finish(proc)
+                self.assertEqual(rc, 128 + sig, text)
+                self.assertIn(f"stopped by {sig.name}", text)
+                self.assertGone(pids)
 
 
 if __name__ == "__main__":
