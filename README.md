@@ -97,6 +97,8 @@ reports are welcome. Spindle adds:
 
 **For headless use,** nothing needs installing. Point Blender at the CLI script.
 
+**Releases** are on the [releases page](https://github.com/undecuple/spindle/releases); what changed in each, and what has merged since, is in [CHANGELOG.md](CHANGELOG.md).
+
 ## Quick start
 
 ```sh

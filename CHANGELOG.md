@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to Spindle are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Fixed
+- R&C archives: a damaged zlib or LZMA block in a PSARC archive is reported as malformed input (exit 2, no
+  traceback), not as a codec error. ([#21])
+
+### Tests
+- A Godot 4.7 import check of the exported scenes: the core fixture, one-second clips at 15, 30 and 60 fps, and the
+  synthetic Killzone 3 and R&C HD levels are imported into a headless Godot and checked for shared meshes, extras as
+  metadata, skin binds and skeleton bones, clip lengths and the sidecar. It is the `godot-import` step in the suite
+  inventory, and the flake runs it too. ([#22])
+- The step runner and the Godot import step keep to their own folders and processes ([#23]):
+  - The Godot import step deletes a reused folder only when its device, inode and a random owner nonce all match its
+    mark, works through one descriptor of the output folder, and never writes a log through a link (its logs are
+    now in `src/logs/`).
+  - The Godot step waits for Blender and Godot with signals held and polls them, so a stop signal always stops the
+    child and can't hang the stop; an ignored SIGCHLD no longer hides a failure.
+  - `tests/run.py` stops a step's whole process group on SIGTERM, SIGINT, SIGHUP or SIGQUIT and on its timeout,
+    stops what a step leaves running, refuses a step or validator log that is a link, never signals a reaped step,
+    resets SIGCHLD while it runs, and warns when PR_SET_PDEATHSIG can't be set; on Linux a step's leader dies with
+    the runner.
+  - Every test step, and the Blender version check, runs with private home, XDG and Python folders;
+    `BLENDER_USER_*` variables are dropped.
+
+## [0.1.0] - 2026-12-21
+
+First release. Spindle reads data from your own copy of a game through per-title readers, builds one neutral,
+validated scene, opens it in Blender for editing, and exports glTF (GLB) that Godot 4 imports as is.
+
+### Assets
+- `spindle-0.1.0.zip`: the Blender add-on (Blender 4.2 or later; 5.2.2 LTS is the tested version). Install it with
+  Edit > Preferences > Get Extensions > Install from Disk.
+- `spindle-cli-0.1.0.tar.gz`: the headless toolkit (the `spindle/` package, docs and licence).
+- `SHA256SUMS`: checksums of both files.
+
+### Added
+- Core: scene format and validation, reader registry, Blender build, Godot-ready glTF export, command line and
+  add-on shell (import of scene files and game files with each reader's options, glTF export, preferences).
+- Scene features: texture slots with wrap, alpha compare, blend and depth state; vertex-colour spaces, skin weights,
+  per-instance colours; cameras, object and clip animation with per-clip timing; source-exact meshes.
+- Tools: batch runs with a conversion cache, change reports between two conversion outputs, combining OBJ, GLB and
+  glTF exports into one .blend, read-back checks.
+- Readers: Ratchet & Clank levels, models, textures and materials (HD collection, Deadlocked HD and the later
+  games); a Killzone 3 level reader (meshes, vertex streams, textures, materials) that is still in progress.
+
+### Notes
+- Every exported glTF in the tests passes the Khronos glTF validator. Only Linux is tested so far.
+- Spindle never decrypts anything and holds no keys; you supply your own legally obtained game files.
+- Licensed GPL-3.0-or-later.
+
+[Unreleased]: https://github.com/undecuple/spindle/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/undecuple/spindle/releases/tag/v0.1.0
+[#21]: https://github.com/undecuple/spindle/pull/21
+[#22]: https://github.com/undecuple/spindle/pull/22
+[#23]: https://github.com/undecuple/spindle/pull/23
