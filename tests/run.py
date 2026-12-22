@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run Spindle's tests without Nix: the same checks as `nix flake check ./nix` (standard library only).
 
-    python3 tests/run.py [--blender PATH] [--out DIR] [--strict-version] [--no-kz3-cli] [--list] [SUITE ...]
+    python3 tests/run.py [--blender PATH] [--out DIR] [--timeout SECONDS] [--strict-version] [--no-kz3-cli] [--list]
+                         [SUITE ...]
 
 The steps come from the test inventory (tests/suites.py, which reads tests/suites.json), as the flake's checks do,
 in this order (--list prints their names):
@@ -23,9 +24,15 @@ shipped). $SPINDLE_GLTF_VALIDATOR (set by the Nix shell) names an unpacked copy;
 once into the user's cache folder ($XDG_CACHE_HOME/spindle, ~/Library/Caches/spindle or %LOCALAPPDATA%\\spindle)
 and its SHA-512 checked against the pin before it is unpacked. It runs with the system's Node.js.
 
+Each step runs in a process group of its own (a new session; on Windows a new process group). A step that runs
+longer than --timeout seconds (default 3600; 0 for none) is stopped and fails. On SIGTERM or SIGINT (Ctrl+C) the
+runner stops the running step and everything it started, by that group's own id: SIGTERM, up to 10 seconds, then
+SIGKILL; it never stops anything else. It then exits 128 + the signal and keeps the outputs. On Windows the stop is a
+CTRL_BREAK_EVENT to the step's group, then `taskkill /T /F` on the step's own process tree (untested there).
+
 tests/run.sh runs this inside the Nix shell. Naming suites (roundtrip, tools, rc, ..., core, kz3-cli) runs only
-those. Prints PASS, FAIL or SKIP per step and one verdict line. Exit codes: 0 all passed, 1 a step failed (its log
-is named), 2 bad usage or a missing tool.
+those. Prints PASS, FAIL or SKIP per step and one verdict line. Exit codes: 0 all passed, 1 a step failed or timed
+out (its log is named), 2 bad usage or a missing tool, 128 + N stopped by signal N.
 """
 import argparse
 import base64
@@ -34,10 +41,12 @@ import io
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import urllib.request
 
@@ -53,10 +62,29 @@ CORE_CMD = ["-W", "error::ResourceWarning", "-m", "unittest", "discover", "-s", 
 BLENDER_ARGS = ["-b", "--factory-startup", "--python-exit-code", "1", "-P"]
 TESTED_BLENDER = "5.2.2"
 MIN_BLENDER = (4, 2)
+STEP_TIMEOUT = 3600  # seconds per step, --timeout
+STOP_GRACE = 10  # seconds between asking a stopped step to end and killing it
 
 
 class Missing(Exception):
     pass
+
+
+class Stopped(Exception):
+    """SIGTERM or SIGINT arrived."""
+
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+
+
+_stopping = [False]
+
+
+def _on_signal(signum, frame):
+    if not _stopping[0]:  # later signals while a step is being stopped do not cut that short
+        _stopping[0] = True
+        raise Stopped(signum)
 
 
 def suite_files(tests=HERE):
@@ -153,10 +181,58 @@ def has_gltf(folder):
     return False
 
 
-def run_step(name, cmd, log, env, cwd=ROOT):
+def start_step(cmd, cwd, env, stdout):
+    """Start a step in a process group of its own, so that stopping it stops everything it started, and only that."""
+    if os.name == "nt":
+        return subprocess.Popen(cmd, cwd=cwd, env=env, stdout=stdout, stderr=subprocess.STDOUT,
+                                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+    return subprocess.Popen(cmd, cwd=cwd, env=env, stdout=stdout, stderr=subprocess.STDOUT, start_new_session=True)
+
+
+def stop_step(proc, grace=STOP_GRACE):
+    """Stop a step's process group, by the group's own id (the step's PID): TERM, up to grace seconds, then KILL."""
+    if os.name == "nt":
+        if proc.poll() is None:
+            proc.send_signal(signal.CTRL_BREAK_EVENT)
+        try:
+            proc.wait(timeout=grace)
+        except subprocess.TimeoutExpired:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+            proc.wait()
+        return
+
+    def group(sig):
+        try:
+            os.killpg(proc.pid, sig)
+            return True
+        except ProcessLookupError:  # nothing left in the group
+            return False
+
+    group(signal.SIGTERM)
+    end = time.monotonic() + grace
+    while time.monotonic() < end:
+        if proc.poll() is not None and not group(0):
+            return
+        time.sleep(0.1)
+    group(signal.SIGKILL)
+    proc.wait()
+
+
+def run_step(name, cmd, log, env, cwd=ROOT, timeout=None):
+    """Run one step into its log. Returns (exit code, seconds); the code is None when the step ran past timeout and
+    was stopped. SIGTERM or SIGINT (Stopped) stops the step's group before it propagates."""
     t0 = time.monotonic()
     with open(log, "w") as f:
-        rc = subprocess.run(cmd, cwd=cwd, env=env, stdout=f, stderr=subprocess.STDOUT).returncode
+        proc = start_step(cmd, cwd, env, f)
+        try:
+            rc = proc.wait(timeout=timeout or None)
+        except subprocess.TimeoutExpired:
+            stop_step(proc)
+            f.write(f"\nrun: {name} ran past {timeout:g} s and was stopped\n")
+            rc = None
+        except BaseException:
+            stop_step(proc)
+            raise
     return rc, time.monotonic() - t0
 
 
@@ -165,6 +241,8 @@ def main(argv=None):
     ap.add_argument("suites", nargs="*", help="core, kz3-cli or a suite name (default: all)")
     ap.add_argument("--blender", help="the Blender executable")
     ap.add_argument("--out", help="keep every output and log here (default: a temporary folder, kept on failure)")
+    ap.add_argument("--timeout", type=float, default=STEP_TIMEOUT, metavar="SECONDS",
+                    help=f"stop and fail a step that runs longer (default {STEP_TIMEOUT}; 0 for no limit)")
     ap.add_argument("--strict-version", action="store_true", help="refuse a Blender other than the tested version")
     ap.add_argument("--no-kz3-cli", action="store_true", help="skip tests/kz3_cli.sh")
     ap.add_argument("--list", action="store_true", help="print the step names in run order and exit")
@@ -179,6 +257,23 @@ def main(argv=None):
         print(f"run: no such suite: {', '.join(unknown)}; suites: {' '.join(names)}", file=sys.stderr)
         return 2
     chosen = args.suites or [n for n in names if not (n == "kz3-cli" and args.no_kz3_cli)]
+    if threading.current_thread() is not threading.main_thread():
+        return run_steps(args, steps, chosen)
+    _stopping[0] = False
+    saved = {sig: signal.signal(sig, _on_signal) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        return run_steps(args, steps, chosen)
+    except Stopped as stopped:
+        name = signal.Signals(stopped.signum).name
+        print(f"run: stopped by {name}; the running step and what it started were stopped; outputs kept",
+              file=sys.stderr)
+        return 128 + stopped.signum
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+
+
+def run_steps(args, steps, chosen):
     needs_blender = any("blender" in steps[n].needs for n in chosen)
     needs_validator = any(steps[n].kind != "unit" for n in chosen)
     try:
@@ -217,7 +312,7 @@ def main(argv=None):
             skipped.append(name)
             continue
         if step.kind == "unit":
-            rc, secs = run_step(name, [sys.executable] + CORE_CMD, log, env)
+            rc, secs = run_step(name, [sys.executable] + CORE_CMD, log, env, timeout=args.timeout)
         else:
             folder = os.path.join(out, name)
             os.makedirs(folder, exist_ok=True)
@@ -229,14 +324,16 @@ def main(argv=None):
                 cmd = [blender] + BLENDER_ARGS + [f"tests/{step.file}", "--", folder]
             else:
                 cmd = (["bash"] if step.file.endswith(".sh") else [sys.executable]) + [f"tests/{step.file}", folder]
-            rc, secs = run_step(name, cmd, log, senv)
+            rc, secs = run_step(name, cmd, log, senv, timeout=args.timeout)
             if rc == 0 and has_gltf(folder):
                 vlog = os.path.join(out, f"{name}.gltf-validator.log")
-                vrc, vsecs = run_step(name, [node, "tests/gltf_validate.js", validator, folder], vlog, senv)
+                vrc, vsecs = run_step(name, [node, "tests/gltf_validate.js", validator, folder], vlog, senv,
+                                      timeout=args.timeout)
                 secs += vsecs
                 if vrc != 0:
                     rc, log = vrc, vlog
-        print(f"{'PASS' if rc == 0 else 'FAIL'} {name:10} {secs:7.1f}s" + ("" if rc == 0 else f"  (log: {log})"),
+        why = f"timed out after {args.timeout:g} s; log: {log}" if rc is None else f"log: {log}"
+        print(f"{'PASS' if rc == 0 else 'FAIL'} {name:10} {secs:7.1f}s" + ("" if rc == 0 else f"  ({why})"),
               flush=True)
         if rc != 0:
             failed.append(name)

@@ -152,7 +152,7 @@ flowchart LR
 | [`test_kz3.py`](../tests/test_kz3.py), `test_rc_*.py` | Each reader on synthetic files, without Blender |
 | [`test_credits.py`](../tests/test_credits.py) | CREDITS.md agrees with every file's own licence header |
 | [`test_rig.py`](../tests/test_rig.py) | The Pose Mode selection helpers against stand-ins for Blender 4's and 5's bone API, without Blender |
-| [`test_run.py`](../tests/test_run.py) | `tests/run.py` and the flake run the same suites, commands and validator pin |
+| [`test_run.py`](../tests/test_run.py) | `tests/run.py` and the flake run the same suites, commands and validator pin; a step past `--timeout`, or SIGTERM or SIGINT to the runner, stops the step and the child it started |
 | [`test_godot_import.py`](../tests/test_godot_import.py) | `godot_import.py` as a process, with stand-ins for Blender and Godot and decoy home folders: a private home and XDG folders for both tools (and the real Godot writes nothing in the decoys, when there is one), a reused output folder starts clean and a folder the step didn't make is refused and kept, `valid=false` import metadata fails, a timeout or a signal stops the running child, undecodable logs, nodes keyed by path |
 | [`blender_roundtrip.py`](../tests/blender_roundtrip.py) | The core round trip in Blender: build, export, check the GLB, re-import, install and remove the add-on |
 | [`blender_timing.py`](../tests/blender_timing.py) | Clips at several frame rates in one scene keep their source times, keys and durations in the GLB |
@@ -163,7 +163,7 @@ flowchart LR
 | [`godot_import.py`](../tests/godot_import.py), [`godot_check.gd`](../tests/godot_check.gd) | What Godot 4.7 makes of the exports: the core fixture, clips at 15, 30 and 60 fps, a Killzone 3 and an R&C level go through the CLI, then a headless Godot imports and instantiates them; checks valid import metadata, shared Mesh resources, extras as metadata, the skin and its skeleton's bones, each clip's length and the colour sidecar beside the GLB. Blender and Godot get a private home and XDG folders under the output folder, which the step marks and at the next run clears of the only two folders it made there (`src/`, `project/`), never through a link; each tool run has a timeout and is stopped on SIGTERM or SIGINT |
 | [`gltf_validate.js`](../tests/gltf_validate.js), [`glb.py`](../tests/glb.py) | The validator over every exported file, and a small GLB reader for test assertions |
 | [`suites.json`](../tests/suites.json), [`suites.py`](../tests/suites.py), [`test_suites.py`](../tests/test_suites.py) | The test inventory every runner reads, and the test that every file in `tests/` is in it and every runner runs exactly it |
-| [`run.sh`](../tests/run.sh), [`run.py`](../tests/run.py) | Run everything in the inventory: `run.sh` in the Nix shell (it calls `run.py`), `run.py` without Nix (any Blender 4.2+, the system's Node.js) |
+| [`run.sh`](../tests/run.sh), [`run.py`](../tests/run.py) | Run everything in the inventory: `run.sh` in the Nix shell (it calls `run.py`), `run.py` without Nix (any Blender 4.2+, the system's Node.js). Each step runs in its own process group with a per-step `--timeout`; SIGTERM or SIGINT stops that group by its own id (TERM, 10 s, KILL) and exits 128 + the signal |
 
 The steps come from one inventory, [`tests/suites.json`](../tests/suites.json), which `run.py` (and so `run.sh`) and
 the flake read: `core` runs every `tests/test*.py`; each `tests/blender_<name>.py` is its own step and Nix check

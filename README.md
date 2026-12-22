@@ -186,6 +186,11 @@ with a private home and XDG folders inside the step's output folder, so your own
 read or written; a reused output folder starts clean (the step deletes only the `src/` and `project/` folders it made
 there itself, never through a link), and an import Godot marks `valid=false` fails the check.
 
+Each step runs in a process group of its own and is stopped after `--timeout` seconds (default 3600). Ctrl+C or a
+SIGTERM to `tests/run.py` stops the running step and everything it started, and nothing else, then exits non-zero
+with the outputs kept. On Windows the stop goes to the step's process group and its process tree (not yet tested
+there).
+
 | Path | Contents |
 |---|---|
 | `spindle/core/` | Schema, reader registry, scene builder, Godot export, CLI, UI |
