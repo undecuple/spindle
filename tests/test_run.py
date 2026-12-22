@@ -1,9 +1,11 @@
 """tests/run.py, the runner without Nix, agrees with nix/flake.nix: the same suites, commands and validator pin.
-Also its validator download and refusals, offline, and how it stops a step: on a step timeout and on SIGTERM or SIGINT
-it stops the step and everything the step started, and nothing else. Standard library only; no Blender needed."""
+Also its validator download and refusals, offline; that each step gets a private home and XDG folders; and how it
+stops a step: on a step timeout and on SIGTERM or SIGINT it stops the step and everything the step started, and
+nothing else. Standard library only; no Blender needed."""
 import base64
 import hashlib
 import io
+import json
 import os
 import re
 import shutil
@@ -234,6 +236,50 @@ class Stop(unittest.TestCase):
                 self.assertEqual(rc, 128 + sig, text)
                 self.assertIn(f"stopped by {sig.name}", text)
                 self.assertGone(pids)
+
+
+# A script step that records the home and XDG folders it was given.
+RECORD_STEP = r"""
+import json, os, sys
+with open(os.environ["FAKE_ENV"], "w") as f:
+    json.dump({k: os.environ.get(k) for k in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME")}, f)
+"""
+
+# run.main with the inventory cut down to that script step; node is never run (the step exports no glTF).
+RECORD_DRIVER = r"""
+import os, sys
+sys.path.insert(0, %r)
+import run, suites
+which = run.shutil.which
+run.shutil.which = lambda name, *a, **k: sys.executable if name == "node" else which(name, *a, **k)
+step = os.path.relpath(%r, os.path.join(run.ROOT, "tests"))
+run.suites.steps = lambda tests=None: [suites.Step("record", "script", [], [], step)]
+sys.exit(run.main(sys.argv[1:]))
+"""
+
+
+@unittest.skipIf(os.name == "nt", "the step's path is reached through tests/..; POSIX paths")
+class PrivateHome(unittest.TestCase):
+    def test_a_step_gets_a_private_home_and_xdg_folders(self):
+        tmp = tempfile.mkdtemp(prefix="spindle-run-home-")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        step, record, out = (os.path.join(tmp, n) for n in ("step.py", "env.json", "out"))
+        with open(step, "w") as f:
+            f.write(RECORD_STEP)
+        decoy = {k: os.path.join(tmp, "decoy", k.lower()) for k in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+                                                                     "XDG_CACHE_HOME")}
+        for d in decoy.values():
+            os.makedirs(d)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}
+        env.update(decoy, FAKE_ENV=record, SPINDLE_GLTF_VALIDATOR=tmp)
+        res = subprocess.run([sys.executable, "-c", RECORD_DRIVER % (HERE, step), "--out", out], env=env,
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        with open(record) as f:
+            got = json.load(f)
+        for key, value in got.items():
+            self.assertTrue(value and os.path.commonpath([os.path.realpath(value), os.path.realpath(out)])
+                            == os.path.realpath(out), f"the step ran with {key}={value}, outside {out}")
 
 
 if __name__ == "__main__":
