@@ -78,7 +78,11 @@ Extensions (all optional; the defaults keep the behaviour above):
   mesh for it. Values are 0 to 1 and are stored as RGBA8.
 - animations with "object" animate that object's transform (tracks without "bone"); with a camera this is
   how cinematic camera moves are carried.
+
+validate() checks the scene's own structure. check_textures() checks, before a build, that every texture file it
+names is a regular file that can be opened for reading; the CLI runs both before it builds anything.
 """
+import os
 
 ROLES = ("base_color", "normal", "emission", "metallic_roughness", "occlusion", "other")
 WRAPS = ("REPEAT", "CLAMP", "MIRROR")
@@ -422,4 +426,51 @@ def validate(scene):
             if key in obj:
                 _vector(obj[key], size, f"{p}.{key}")
         _properties(obj.get("properties", {}), f"{p}.properties")
+    return scene
+
+
+def texture_path(tex, folder):
+    """A texture's file: its path as given when absolute, otherwise relative to folder (the scene file's folder)."""
+    return tex["path"] if os.path.isabs(tex["path"]) else os.path.join(folder, tex["path"])
+
+
+def _texture_users(scene, index):
+    """Where a validated scene uses texture `index`: material shorthands and slots, as schema paths with names."""
+    users = []
+    for m, mat in enumerate(scene.get("materials", [])):
+        p = f'materials[{m}] "{mat["name"]}"'
+        for key in ("base_color_texture", "normal_texture"):
+            if mat.get(key) == index:
+                users.append(f"{p} {key}")
+        for t, slot in enumerate(mat.get("textures", [])):
+            if slot["texture"] == index:
+                name = f' "{slot["name"]}"' if "name" in slot else ""
+                users.append(f'{p} textures[{t}]{name} ({slot.get("role", "base_color")})')
+    return users
+
+
+def check_textures(scene, folder):
+    """Check that every texture file a validated scene names exists, is a regular file and can be opened for
+    reading, before anything is built. Raises SchemaError naming the texture, its resolved file and the material
+    slots that use it. Only the file is checked, not its contents: an image Blender cannot decode is left to the
+    build. Returns the scene."""
+    for i, tex in enumerate(scene.get("textures", [])):
+        path = os.path.abspath(texture_path(tex, folder))
+        if not os.path.exists(path):  # a broken link too
+            problem = "no such file"
+        elif os.path.isdir(path):
+            problem = "is a folder, not a file"
+        elif not os.path.isfile(path):
+            problem = "is not a regular file"  # a FIFO or device: opening it could block or never end
+        else:
+            try:
+                with open(path, "rb"):
+                    problem = None
+            except OSError as error:
+                problem = f"can't be read ({error.strerror or error})"
+        if problem:
+            users = _texture_users(scene, i)
+            more = f" and {len(users) - 3} more" if len(users) > 3 else ""
+            used = f"used by {', '.join(users[:3])}{more}" if users else "used by no material"
+            _fail(f'textures[{i}] "{tex["name"]}"', f"{path}: {problem}; {used}")
     return scene

@@ -479,4 +479,86 @@ try:
               f"traceback:\n{text[-800:]}")
 finally:
     os.chmod(read_only, 0o755)
+
+# A scene naming a texture file it can't have (missing, a folder, a file that can't be read) is bad input: exit 2
+# before the build, in one line naming the file and the material slot that uses it, and no .glb. The same check runs
+# on a reader's scene (a stand-in reader, registered before the CLI loads the real ones). A texture that disappears
+# after the check, while the build loads it (the check skipped to stand in for the race), is a build failure: exit 1
+# in one line. The unreadable file is checked only where permissions apply (not as root).
+tex_cases = os.path.join(refusals, "cli-textures")
+os.makedirs(os.path.join(tex_cases, "folder.png"), exist_ok=True)
+fixture.png(os.path.join(tex_cases, "fine.png"))
+fixture.png(os.path.join(tex_cases, "locked.png"))
+
+
+def texture_scene(name, path, slot=False):
+    """One quad whose material uses texture 1 (at `path`) as its base colour, or through a named emission slot."""
+    material = {"name": "wall", "base_color": [1, 1, 1, 1]}
+    if slot:
+        material.update(base_color_texture=0, textures=[{"texture": 1, "role": "emission", "name": "glow"}])
+    else:
+        material["base_color_texture"] = 1
+    scene = {"schema": "spindle/scene", "version": 1, "name": name,
+             "textures": [{"name": "fine", "path": "fine.png"}, {"name": "bad", "path": path}],
+             "materials": [material],
+             "meshes": [{"name": "quad", "positions": [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+                         "faces": [[0, 1, 2, 3]], "uvs": [[[0, 0], [1, 0], [1, 1], [0, 1]]], "face_materials": [0]}],
+             "objects": [{"name": "quad", "mesh": 0}]}
+    json_path = os.path.join(tex_cases, f"{name}.json")
+    with open(json_path, "w", encoding="utf-8") as stream:
+        json.dump(scene, stream, indent=1)
+    return json_path
+
+
+def cli_driver(argv, skip_check=False, reader=False):
+    """The CLI's main() in Blender, optionally with a stand-in reader `test.scene` (it returns the scene file it is
+    given) or with the texture check skipped."""
+    code = [f"import sys; sys.path.insert(0, {ROOT!r})", "from spindle.core import cli, registry, schema"]
+    if reader:
+        code.append("registry.registry.add(registry.Reader(id='test.scene', title='test', label='Scene file', "
+                    "read=lambda path, options: __import__('json').load(open(path)), extensions=('.json',)))")
+    if skip_check:
+        code.append("schema.check_textures = lambda scene, folder: scene")
+    code.append(f"sys.exit(cli.main({argv!r}))")
+    return [blender, "-b", "--factory-startup", "--python-exit-code", "1", "--python-expr", "\n".join(code)]
+
+
+missing_json = texture_scene("missing", "missing.png")
+missing = os.path.join(tex_cases, "missing.png")
+used = 'materials[0] "wall" base_color_texture'
+# (label, command, the .glb it must not write, expected exit, words the one line must hold)
+TEXTURES = [
+    ("missing texture", cli_scene + [missing_json, os.path.join(tex_cases, "missing.glb")],
+     os.path.join(tex_cases, "missing.glb"), 2, ['textures[1] "bad"', missing, "no such file", used]),
+    ("missing texture in a named slot", cli_scene + [texture_scene("slot", "missing.png", slot=True),
+                                                     os.path.join(tex_cases, "slot.glb")],
+     os.path.join(tex_cases, "slot.glb"), 2, [missing, "no such file", 'materials[0] "wall" textures[0] "glow"']),
+    ("texture path is a folder", cli_scene + [texture_scene("folder", "folder.png"),
+                                              os.path.join(tex_cases, "folder.glb")],
+     os.path.join(tex_cases, "folder.glb"), 2, [os.path.join(tex_cases, "folder.png"), "is a folder", used]),
+    ("reader's scene names a missing texture",
+     cli_driver(["read", "test.scene", missing_json, os.path.join(tex_cases, "read.glb")], reader=True),
+     os.path.join(tex_cases, "read.glb"), 2, [missing, "no such file", used]),
+    ("texture gone after the check",
+     cli_driver(["scene", missing_json, os.path.join(tex_cases, "gone.glb")], skip_check=True),
+     os.path.join(tex_cases, "gone.glb"), 1, ["export failed", 'texture "bad"', missing]),
+]
+if hasattr(os, "geteuid") and os.geteuid() != 0:  # POSIX permissions, not root
+    TEXTURES.append(("texture can't be read", cli_scene + [texture_scene("locked", "locked.png"),
+                                                           os.path.join(tex_cases, "locked.glb")],
+                     os.path.join(tex_cases, "locked.glb"), 2,
+                     [os.path.join(tex_cases, "locked.png"), "can't be read", used]))
+os.chmod(os.path.join(tex_cases, "locked.png"), 0)
+try:
+    for n, (label, cmd, glb, code, words) in enumerate(TEXTURES):
+        res = run(cmd, cli_env, os.path.join(out, f"cli-texture-{n}.log"))
+        text = res.stdout + res.stderr
+        lines = [line for line in text.splitlines() if line.startswith("spindle:")]
+        check(res.returncode == code, f"cli {label}: exit {res.returncode}, expected {code}:\n{text[-800:]}")
+        check(not spindle_traceback(text), f"cli {label}: a traceback:\n{text[-800:]}")
+        check(len(lines) == 1 and all(w in lines[0] for w in words),
+              f"cli {label}: expected one line naming {words}, got {lines}")
+        check(not os.path.exists(glb), f"cli {label}: wrote {glb}")
+finally:
+    os.chmod(os.path.join(tex_cases, "locked.png"), 0o644)
 print(f"blender add-on: PASS ({checks} checks)")

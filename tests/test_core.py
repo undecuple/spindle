@@ -115,6 +115,70 @@ class SchemaTest(unittest.TestCase):
         self.assertIs(schema.validate(scene), scene)
 
 
+class TextureFileTest(unittest.TestCase):
+    """schema.check_textures: every texture file a scene names is a readable regular file, checked before a build."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        fixture.write(self.folder.name)
+        self.scene = fixture.scene()
+
+    def refused(self, path, expect):
+        self.scene["textures"][1]["path"] = path
+        with self.assertRaises(schema.SchemaError) as caught:
+            schema.check_textures(schema.validate(self.scene), self.folder.name)
+        message = str(caught.exception)
+        for words in expect:
+            self.assertIn(words, message)
+        self.assertNotIn("\n", message)
+        return message
+
+    def test_fixture_files_pass(self):
+        self.assertIs(schema.check_textures(self.scene, self.folder.name), self.scene)
+
+    def test_missing_file_names_it_and_its_slots(self):
+        message = self.refused("gone.png", ['textures[1] "detail"', os.path.join(self.folder.name, "gone.png"),
+                                            "no such file"])
+        # texture 1 is used through two named slots of the fixture's first material
+        self.assertIn('materials[0] "checker" textures[0] "glow map" (emission)', message)
+        self.assertIn('textures[1] "ao" (occlusion)', message)
+
+    def test_absolute_path_and_shorthand_user(self):
+        self.scene["materials"][0]["textures"] = []
+        self.scene["materials"][1]["textures"] = []
+        self.scene["materials"][0]["normal_texture"] = 1
+        message = self.refused(os.path.join(self.folder.name, "sub", "gone.png"), ["sub", "no such file"])
+        self.assertIn('materials[0] "checker" normal_texture', message)
+
+    def test_unused_texture_is_still_checked(self):
+        for mat in self.scene["materials"]:
+            mat["textures"] = [t for t in mat.get("textures", []) if t["texture"] != 1]
+        self.refused("gone.png", ["no such file", "used by no material"])
+
+    def test_many_users_are_shortened(self):
+        self.scene["materials"][0]["textures"] = [{"texture": 1, "role": "other"} for _ in range(5)]
+        self.refused("gone.png", ["textures[2] (other) and 2 more"])  # 5 users: the first 3 shown
+
+    def test_folder_broken_link_and_special_file(self):
+        os.makedirs(os.path.join(self.folder.name, "dir.png"))
+        self.refused("dir.png", ["is a folder"])
+        if hasattr(os, "symlink"):
+            os.symlink(os.path.join(self.folder.name, "nowhere.png"), os.path.join(self.folder.name, "link.png"))
+            self.refused("link.png", ["no such file"])
+        if hasattr(os, "mkfifo"):  # opening a FIFO would wait for a writer: it is refused without being opened
+            os.mkfifo(os.path.join(self.folder.name, "pipe.png"))
+            self.refused("pipe.png", ["is not a regular file"])
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() != 0, "POSIX permissions, not root")
+    def test_unreadable_file(self):
+        locked = os.path.join(self.folder.name, "locked.png")
+        fixture.png(locked)
+        os.chmod(locked, 0)
+        self.addCleanup(os.chmod, locked, 0o644)
+        self.refused("locked.png", ["locked.png", "can't be read (Permission denied)"])
+
+
 class RegistryTest(unittest.TestCase):
     def reader(self, **extra):
         values = dict(id="demo.level", title="demo", label="Demo level", read=lambda path, options: {},

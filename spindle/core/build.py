@@ -5,7 +5,7 @@ import os
 import bpy
 from mathutils import Matrix, Quaternion, Vector
 
-from .schema import mask_cutoff, validate
+from .schema import mask_cutoff, texture_path, validate
 
 # Source Y-up to Blender Z-up: (x, y, z) -> (x, -z, y).
 Y_UP = Matrix(((1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
@@ -48,7 +48,9 @@ def _file_key(path):
 def _textures(scene, folder):
     """One image per texture. An image already in the file is reused only when it is the same file (resolved path)
     in the same colour space, and a reused image keeps its name and settings: one file used as an sRGB colour and as
-    Non-Color data gets two images, and a later import never changes an image that earlier materials use."""
+    Non-Color data gets two images, and a later import never changes an image that earlier materials use.
+    A file Blender can't open here (gone or unreadable since schema.check_textures passed) raises OSError naming it,
+    so callers report it in one line as a build failure."""
     known = {}
     for image in bpy.data.images:
         if image.source == "FILE" and image.filepath:
@@ -56,11 +58,14 @@ def _textures(scene, folder):
             known.setdefault((path, image.colorspace_settings.name), image)
     images = []
     for tex in scene.get("textures", []):
-        path = tex["path"] if os.path.isabs(tex["path"]) else os.path.join(folder, tex["path"])
+        path = texture_path(tex, folder)
         key = (_file_key(path), tex.get("colorspace", "sRGB"))
         image = known.get(key)
         if image is None:
-            image = bpy.data.images.load(path, check_existing=False)
+            try:
+                image = bpy.data.images.load(path, check_existing=False)
+            except RuntimeError as error:  # Blender's "Error: Cannot read file ..."
+                raise OSError(f'texture "{tex["name"]}": {os.path.abspath(path)}: {error}') from error
             image.name = tex["name"]
             image.colorspace_settings.name = key[1]
             known[key] = image

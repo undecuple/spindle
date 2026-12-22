@@ -6,6 +6,11 @@ All notable changes to Spindle are recorded here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- Command line: a scene that names a texture file that is missing, a folder, not a regular file or can't be read is
+  bad input, exit 2 in one line naming the file and the material slots that use it, checked before the build, for
+  `scene` and `read` alike. A missing or unreadable file exited with 1 and a traceback, and a folder built and
+  exported without its image (exit 0). A texture that goes missing after that check, while the build loads it, is a
+  build failure: exit 1 in one line.
 - Command line: an output that can't be written (the colour sidecar or the `--record` file: a full disk, a folder
   that can't be written, a path taken by a folder) is an export failure, exit 1 in one line; it exited with 2 as if
   the arguments were bad. A `--record` file that can't be written after bad arguments no longer turns their exit 2
