@@ -14,8 +14,10 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -144,22 +146,30 @@ class Usage(unittest.TestCase):
 
 
 # A step that starts a child of its own, records both PIDs, and sleeps: what a Blender or Godot step looks like.
+# FAKE_MODE=stubborn: the step ignores SIGTERM; leave: it exits at once, leaving its child running.
 FAKE_STEP = r"""
-import os, subprocess, sys, time
+import os, signal, subprocess, sys, time
+mode = os.environ.get("FAKE_MODE", "")
+if mode == "stubborn":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 grand = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
 with open(os.environ["FAKE_PIDS"] + ".tmp", "w") as f:
     f.write(f"{os.getpid()} {grand.pid}")
 os.replace(os.environ["FAKE_PIDS"] + ".tmp", os.environ["FAKE_PIDS"])
-time.sleep(30)
+if mode != "leave":
+    time.sleep(30)
 """
 
 # run.main with the inventory cut down to that one step (as the core step, so no Blender and no validator).
+# $FAKE_GRACE shortens the stop's grace where run.py reads STOP_GRACE at stop time.
 DRIVER = r"""
-import sys
+import os, sys
 sys.path.insert(0, %r)
 import run, suites
 run.CORE_CMD = [%r]
 run.suites.steps = lambda tests=None: [suites.Step("fake", "unit", [], [])]
+if os.environ.get("FAKE_GRACE"):
+    run.STOP_GRACE = float(os.environ["FAKE_GRACE"])
 sys.exit(run.main(sys.argv[1:]))
 """
 
@@ -178,7 +188,20 @@ def alive(pid):
         return True
 
 
-@unittest.skipIf(os.name == "nt", "process groups and POSIX signals; run.py's Windows branch is documented there")
+def no_core():
+    """preexec for the processes these tests signal: no core file, should a SIGQUIT ever end one."""
+    import resource
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def kill_group(pgid):
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+@unittest.skipIf(os.name == "nt", "process groups and POSIX signals; run.py's Windows branch has its own tests")
 class Stop(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="spindle-run-stop-")
@@ -188,25 +211,35 @@ class Stop(unittest.TestCase):
             f.write(FAKE_STEP)
         self.pids = os.path.join(self.tmp, "pids")
 
-    def start(self, *args):
+    def start(self, *args, **extra):
         env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}
-        env["FAKE_PIDS"] = self.pids
+        env.update(extra, FAKE_PIDS=self.pids)
         out = os.path.join(self.tmp, "out")
-        return subprocess.Popen([sys.executable, "-c", DRIVER % (HERE, self.step), "--out", out] + list(args),
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+        proc = subprocess.Popen([sys.executable, "-c", DRIVER % (HERE, self.step), "--out", out] + list(args),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, start_new_session=True,
+                                cwd=self.tmp, preexec_fn=no_core)
+        self.addCleanup(kill_group, proc.pid)  # the runner's own session, started here
+        return proc
 
     def finish(self, proc, timeout=60):
         try:
             data, _ = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)  # the group this test started; the leader is still running
+            kill_group(proc.pid)  # the session this test started; the leader is still running
             data, _ = proc.communicate()
             self.fail(f"run.py still ran after {timeout} s:\n{data.decode('utf-8', 'replace')[-3000:]}")
         return proc.returncode, data.decode("utf-8", "replace")
 
-    def step_pids(self):
+    def step_pids(self, proc=None):
+        end = time.monotonic() + 60
+        while not os.path.isfile(self.pids) and time.monotonic() < end and (proc is None or proc.poll() is None):
+            time.sleep(0.05)
+        self.assertTrue(os.path.isfile(self.pids), "the step never started")
         with open(self.pids) as f:
-            return [int(x) for x in f.read().split()]
+            pids = [int(x) for x in f.read().split()]
+        # The step's own session (its leader's PID is the group's id): stopped after the test, whatever happened.
+        self.addCleanup(kill_group, pids[0])
+        return pids
 
     def assertGone(self, pids, seconds=15):
         end = time.monotonic() + seconds
@@ -220,32 +253,66 @@ class Stop(unittest.TestCase):
         self.assertIn("timed out after 2 s", text)
         self.assertGone(self.step_pids())
 
-    def test_sigterm_and_sigint_stop_the_step_group_and_exit_non_zero(self):
-        for sig in (signal.SIGTERM, signal.SIGINT):
+    def test_stop_signals_stop_the_step_group_only_and_exit_non_zero(self):
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
             with self.subTest(signal=sig.name):
                 if os.path.exists(self.pids):
                     os.remove(self.pids)
-                proc = self.start()
-                end = time.monotonic() + 60
-                while not os.path.isfile(self.pids) and proc.poll() is None and time.monotonic() < end:
-                    time.sleep(0.05)
-                self.assertTrue(os.path.isfile(self.pids), "the step never started")
-                pids = self.step_pids()
-                os.kill(proc.pid, sig)
-                rc, text = self.finish(proc)
-                self.assertEqual(rc, 128 + sig, text)
-                self.assertIn(f"stopped by {sig.name}", text)
-                self.assertGone(pids)
+                bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                             start_new_session=True)
+                try:
+                    proc = self.start()
+                    pids = self.step_pids(proc)
+                    os.kill(proc.pid, sig)
+                    rc, text = self.finish(proc)
+                    self.assertEqual(rc, 128 + sig, text)
+                    self.assertIn(f"stopped by {sig.name}", text)
+                    self.assertGone(pids)
+                    self.assertTrue(alive(bystander.pid), "a process outside the step's group was stopped too")
+                finally:
+                    bystander.kill()  # by its own PID: the process this test started
+                    bystander.wait()
+
+    def test_a_signal_during_a_timeout_stop_is_held_until_the_kill(self):
+        proc = self.start("--timeout", "1", FAKE_MODE="stubborn", FAKE_GRACE="4")
+        pids = self.step_pids(proc)
+        time.sleep(3)  # the timeout (1 s) has sent TERM, which the step ignores; the KILL is due at 5 s (10 s before)
+        os.kill(proc.pid, signal.SIGTERM)
+        rc, text = self.finish(proc)
+        self.assertEqual(rc, 128 + signal.SIGTERM, text)
+        self.assertGone(pids[:1], 5)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "PR_SET_PDEATHSIG is Linux's")
+    def test_a_killed_runner_takes_its_step_leader_down(self):
+        proc = self.start()
+        pids = self.step_pids(proc)
+        os.kill(proc.pid, signal.SIGKILL)  # the runner this test started
+        proc.communicate()
+        self.assertGone(pids[:1], 10)
+
+    def test_what_a_step_leaves_running_is_stopped_and_named(self):
+        rc, text = self.finish(self.start(FAKE_MODE="leave"))
+        self.assertEqual(rc, 0, text)
+        self.assertIn("left running", text)
+        self.assertGone(self.step_pids())
 
 
-# A script step that records the home and XDG folders it was given.
+# A step that records the home, XDG, Python and Blender variables it was given (FAKE_ENV), and stands in for Blender
+# too: `--version` prints a version and records into FAKE_ENV.version.
+RECORDED = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "PYTHONUSERBASE")
+BLENDER_VARS = ("BLENDER_USER_CONFIG", "BLENDER_USER_SCRIPTS", "BLENDER_USER_RESOURCES", "BLENDER_USER_EXTENSIONS",
+                "BLENDER_USER_DATAFILES")
 RECORD_STEP = r"""
 import json, os, sys
-with open(os.environ["FAKE_ENV"], "w") as f:
-    json.dump({k: os.environ.get(k) for k in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME")}, f)
+path = os.environ["FAKE_ENV"] + (".version" if "--version" in sys.argv else "")
+with open(path, "w") as f:
+    json.dump({k: os.environ.get(k) for k in %r}, f)
+if "--version" in sys.argv:
+    print("Blender 5.2.2")
 """
 
-# run.main with the inventory cut down to that script step; node is never run (the step exports no glTF).
+# run.main with the inventory cut down to one step of the kind $FAKE_KIND (unit, script or blender); node is never
+# run (the step exports no glTF).
 RECORD_DRIVER = r"""
 import os, sys
 sys.path.insert(0, %r)
@@ -253,33 +320,122 @@ import run, suites
 which = run.shutil.which
 run.shutil.which = lambda name, *a, **k: sys.executable if name == "node" else which(name, *a, **k)
 step = os.path.relpath(%r, os.path.join(run.ROOT, "tests"))
-run.suites.steps = lambda tests=None: [suites.Step("record", "script", [], [], step)]
+kind = os.environ["FAKE_KIND"]
+if kind == "unit":
+    run.CORE_CMD = [%r]
+needs = ["blender"] if kind == "blender" else []
+run.suites.steps = lambda tests=None: [suites.Step("record", kind, [], needs, None if kind == "unit" else step)]
 sys.exit(run.main(sys.argv[1:]))
 """
 
 
 @unittest.skipIf(os.name == "nt", "the step's path is reached through tests/..; POSIX paths")
 class PrivateHome(unittest.TestCase):
-    def test_a_step_gets_a_private_home_and_xdg_folders(self):
-        tmp = tempfile.mkdtemp(prefix="spindle-run-home-")
-        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        step, record, out = (os.path.join(tmp, n) for n in ("step.py", "env.json", "out"))
-        with open(step, "w") as f:
-            f.write(RECORD_STEP)
-        decoy = {k: os.path.join(tmp, "decoy", k.lower()) for k in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-                                                                     "XDG_CACHE_HOME")}
-        for d in decoy.values():
-            os.makedirs(d)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}
-        env.update(decoy, FAKE_ENV=record, SPINDLE_GLTF_VALIDATOR=tmp)
-        res = subprocess.run([sys.executable, "-c", RECORD_DRIVER % (HERE, step), "--out", out], env=env,
-                             capture_output=True, text=True, timeout=120)
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        with open(record) as f:
-            got = json.load(f)
-        for key, value in got.items():
-            self.assertTrue(value and os.path.commonpath([os.path.realpath(value), os.path.realpath(out)])
-                            == os.path.realpath(out), f"the step ran with {key}={value}, outside {out}")
+    def test_every_step_and_the_version_check_get_a_private_home(self):
+        for kind in ("unit", "script", "blender"):
+            with self.subTest(kind=kind):
+                tmp = tempfile.mkdtemp(prefix="spindle-run-home-")
+                self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+                step, record, out = (os.path.join(tmp, n) for n in ("step.py", "env.json", "out"))
+                with open(step, "w") as f:
+                    f.write(f"#!{sys.executable}\n" + RECORD_STEP % (RECORDED + BLENDER_VARS,))
+                os.chmod(step, 0o755)
+                decoy = {k: os.path.join(tmp, "decoy", k.lower()) for k in RECORDED + BLENDER_VARS}
+                for d in decoy.values():
+                    os.makedirs(d)
+                env = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_")}
+                env.update(decoy, FAKE_ENV=record, FAKE_KIND=kind, SPINDLE_GLTF_VALIDATOR=tmp)
+                args = ["--out", out] + (["--blender", step] if kind == "blender" else [])
+                res = subprocess.run([sys.executable, "-c", RECORD_DRIVER % (HERE, step, step)] + args, env=env,
+                                     capture_output=True, text=True, timeout=120)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                for path in [record] + ([record + ".version"] if kind == "blender" else []):
+                    with open(path) as f:
+                        got = json.load(f)
+                    for key in RECORDED:
+                        value = got[key]
+                        inside = bool(value) and not os.path.relpath(os.path.realpath(value),
+                                                                      os.path.realpath(tmp)).startswith("decoy")
+                        self.assertTrue(inside, f"{os.path.basename(path)}: ran with {key}={value}, a caller's folder")
+                    for key in BLENDER_VARS:
+                        self.assertIsNone(got[key], f"{os.path.basename(path)}: ran with {key}={got[key]}")
+
+
+class StartThread(unittest.TestCase):
+    def test_steps_start_from_the_main_thread_only(self):
+        caught = []
+
+        def worker():
+            try:
+                proc = run.start_step([sys.executable, "-c", "pass"], HERE, dict(os.environ), subprocess.DEVNULL)
+                proc.wait()
+                caught.append(None)
+            except RuntimeError as error:
+                caught.append(error)
+
+        thread = threading.Thread(target=worker)
+        thread.start()
+        thread.join(60)
+        self.assertIsInstance(caught[0], RuntimeError)
+
+
+class FakeWindowsStep:
+    """A stand-in for a Windows step's Popen: alive until taskkill or kill ends it; CTRL_BREAK fails (no console)."""
+    pid = 4321
+
+    def __init__(self, calls):
+        self.calls, self.alive = calls, True
+
+    def poll(self):
+        return None if self.alive else 1
+
+    def send_signal(self, sig):
+        self.calls.append("break")
+        raise OSError("no console")
+
+    def wait(self, timeout=None):
+        self.calls.append("wait")
+        if self.alive and timeout is not None:
+            raise subprocess.TimeoutExpired("step", timeout)
+        return 1
+
+    def kill(self):
+        self.calls.append("kill")
+        self.alive = False
+
+
+class WindowsStop(unittest.TestCase):
+    """run.py's Windows stop, with stand-ins (it is not tested on Windows itself)."""
+
+    def setUp(self):
+        self.assertTrue(hasattr(run, "WINDOWS"), "run.py has no WINDOWS switch to test its Windows branch with")
+        patcher = mock.patch.object(run, "WINDOWS", True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_taskkill_runs_first_while_the_leader_is_alive(self):
+        calls = []
+        proc = FakeWindowsStep(calls)
+
+        def taskkill(cmd, **kw):
+            calls.append(cmd)
+            proc.alive = False
+
+        with mock.patch.object(run.subprocess, "run", taskkill):
+            run.stop_step(proc, grace=0)
+        self.assertEqual(calls[0], ["taskkill", "/T", "/F", "/PID", "4321"])
+        self.assertNotIn("kill", calls)
+
+    def test_without_taskkill_or_a_console_the_leader_is_killed(self):
+        calls = []
+        proc = FakeWindowsStep(calls)
+
+        def no_taskkill(cmd, **kw):
+            raise OSError("taskkill not found")
+
+        with mock.patch.object(run.subprocess, "run", no_taskkill):
+            run.stop_step(proc, grace=0)
+        self.assertEqual(calls, ["break", "wait", "kill", "wait"])
 
 
 if __name__ == "__main__":
