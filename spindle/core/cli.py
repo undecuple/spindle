@@ -16,8 +16,11 @@ Before a read, the options are checked against what the reader declares (registr
 the import dialog runs): an unknown option, a missing required one or a value outside its choices exits with 2. So
 does an input the reader refuses (malformed, or an option value it cannot use).
 
-Exit codes: 0 done, 1 build or export failed, 2 bad arguments, options, input or scene. Blender's own
---python-exit-code 1 turns an unexpected Python error into 1 as well.
+Exit codes: 0 done, 1 build or export failed, 2 bad arguments, options, input or scene. Only errors before the
+build (arguments, options, the input, the reader, the scene's validation) give 2. An output that can't be written (a
+full disk, a folder that can't be written, a path taken by a folder) is an export failure, 1; for the colour sidecar
+and the --record file the message is one line (the glTF exporter and Blender's .blend writer report their own).
+Blender's own --python-exit-code 1 turns an unexpected Python error into 1 as well.
 """
 import argparse
 import json
@@ -51,9 +54,13 @@ def write_record(path, scene, folder, out, blend):
 
 
 def write_partial_record(path):
-    """After a failed read or build: list only the files the reader created, so the batch runner can remove them."""
-    with open(path, "w", encoding="utf-8") as stream:
-        json.dump({"complete": False, "created": list(files.created)}, stream, indent=1)
+    """After a failed read or build: list only the files the reader created, so the batch runner can remove them.
+    A record that can't be written is reported in one line; the exit code stays the failure's own."""
+    try:
+        with open(path, "w", encoding="utf-8") as stream:
+            json.dump({"complete": False, "created": list(files.created)}, stream, indent=1)
+    except OSError as error:
+        print(f"spindle: could not write the record: {error}", file=sys.stderr)
 
 
 def finish(scene, folder, out, blend, cameras=False, instance_colors="sidecar", record=None):
@@ -66,6 +73,17 @@ def finish(scene, folder, out, blend, cameras=False, instance_colors="sidecar", 
     if record:
         write_record(record, scene, folder, out, blend)
     print(f"spindle: wrote {out} ({len(collection.all_objects)} objects; exporter options {len(passed)})")
+
+
+def finish_or_fail(*args):
+    """finish(), with an output that can't be written reported in one line as an export failure: 1, not the 2 of
+    bad arguments or input. Returns the exit code."""
+    try:
+        finish(*args)
+    except OSError as error:
+        print(f"spindle: export failed: {error}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def main(argv):
@@ -101,10 +119,10 @@ def main(argv):
             with open(args.scene, encoding="utf-8") as stream:
                 scene = json.load(stream)
             schema.validate(scene)
-            finish(scene, os.path.dirname(os.path.abspath(args.scene)), args.out, args.blend,
-                   args.cameras, args.instance_colors, args.record)
-            finished = True
-            return 0
+            code = finish_or_fail(scene, os.path.dirname(os.path.abspath(args.scene)), args.out, args.blend,
+                                  args.cameras, args.instance_colors, args.record)
+            finished = code == 0
+            return code
         reader = registry.registry.get(args.reader)
         options = {}
         for item in args.option:
@@ -115,10 +133,10 @@ def main(argv):
         if not os.path.exists(args.input):
             raise FileNotFoundError(args.input)
         scene = schema.validate(registry.run_reader(reader, args.input, options))
-        finish(scene, os.path.dirname(os.path.abspath(args.input)), args.out, args.blend,
-               args.cameras, args.instance_colors, args.record)
-        finished = True
-        return 0
+        code = finish_or_fail(scene, os.path.dirname(os.path.abspath(args.input)), args.out, args.blend,
+                              args.cameras, args.instance_colors, args.record)
+        finished = code == 0
+        return code
     except (OSError, json.JSONDecodeError, schema.SchemaError, registry.RegistryError) as error:
         print(f"spindle: {error}", file=sys.stderr)
         return 2

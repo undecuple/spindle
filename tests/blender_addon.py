@@ -441,4 +441,42 @@ res = run(cli + ["rc.level", hd_level, os.path.join(out, "cli-rc1.glb"), "--opti
                  f"texture_dir={tex('cli')}"], cli_env, os.path.join(out, "cli-rc1.log"))
 check(res.returncode == 0 and os.path.isfile(os.path.join(out, "cli-rc1.glb")),
       f"cli read rc.level with game set: exit {res.returncode}")
+
+# An output the CLI can't write (the colour sidecar, the --record file) is an export failure: exit 1 with a one-line
+# message and no traceback, never the exit 2 of bad arguments or input. Bad options with an unwritable record still
+# exit 2 in one line. The sidecar's and the record's paths are taken by folders (no permissions needed); a read-only
+# output folder is checked too where permissions apply (not as root). The failed exports go in refusals/, which the
+# glTF validator skips.
+import fixture  # noqa: E402
+
+scene_json = fixture.write(source("scene"))
+refusals = os.path.join(out, "refusals")
+taken = os.path.join(refusals, "cli-taken")
+os.makedirs(os.path.join(taken, "out.instance-colors.bin", "keep"), exist_ok=True)
+record_dir = os.path.join(refusals, "cli-record-folder")
+os.makedirs(record_dir, exist_ok=True)
+read_only = os.path.join(refusals, "cli-read-only")
+os.makedirs(read_only, exist_ok=True)
+cli_scene = cli[:-1] + ["scene"]
+WRITE = [
+    ("sidecar path taken", cli_scene + [scene_json, os.path.join(taken, "out.glb")], 1,
+     ["export failed", "out.instance-colors.bin"]),
+    ("record path taken", cli + ["rc.collision", collision, os.path.join(refusals, "cli-rec.glb"), "--option",
+                                 "game=tods", "--record", record_dir], 1, ["export failed", "cli-record-folder"]),
+    ("bad options, record path taken", cli + ["rc.collision", collision, os.path.join(refusals, "cli-rec-bad.glb"),
+                                              "--record", record_dir], 2, ["needs option game", "cli-record-folder"]),
+]
+if hasattr(os, "geteuid") and os.geteuid() != 0:  # POSIX permissions, not root
+    WRITE.append(("read-only output folder", cli_scene + [scene_json, os.path.join(read_only, "out.glb")], 1,
+                  ["export failed", "cli-read-only"]))
+os.chmod(read_only, 0o555)
+try:
+    for n, (label, cmd, code, words) in enumerate(WRITE):
+        res = run(cmd, cli_env, os.path.join(out, f"cli-write-{n}.log"))
+        text = res.stdout + res.stderr
+        check(res.returncode == code and not spindle_traceback(text) and all(w in text for w in words),
+              f"cli {label}: exit {res.returncode}, expected {code} in one line naming {words}, without a "
+              f"traceback:\n{text[-800:]}")
+finally:
+    os.chmod(read_only, 0o755)
 print(f"blender add-on: PASS ({checks} checks)")
