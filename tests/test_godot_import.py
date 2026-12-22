@@ -1,6 +1,7 @@
 """tests/godot_import.py, the Godot import step, as a process: it keeps Blender and Godot out of the user's own
-settings, starts from a clean slate in a reused output folder, reads Godot's import results, and stops its children
-on a timeout or a signal. Stand-ins for Blender and Godot make it fast and Blender-free; one test runs the real Godot
+settings, starts from a clean slate in a reused output folder while deleting only what it made there and never
+following a link, reads Godot's import results, and stops its children on a timeout or a signal, even when a signal
+arrives during a stop. Stand-ins for Blender and Godot make it fast and Blender-free; one test runs the real Godot
 when there is one ($SPINDLE_GODOT or godot on PATH). Every home and XDG folder in these runs is a decoy under a
 temporary folder: no test points any of them at a real user folder. Standard library only."""
 import json
@@ -15,19 +16,24 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "godot_import.py")
-PRIVATE = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME")
+PRIVATE = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "PYTHONUSERBASE")
+BLENDER_VARS = ("BLENDER_USER_CONFIG", "BLENDER_USER_SCRIPTS", "BLENDER_USER_RESOURCES", "BLENDER_USER_EXTENSIONS",
+                "BLENDER_USER_DATAFILES")
+MARK = ".spindle-godot-import"
 SIDECAR = "core.crate_1.colors.bin"
 
 # A stand-in for Blender: records the home and XDG folders it was given, then writes a tiny valid GLB (one node) to
-# the .glb argument. FAKE_BLENDER=sleep sleeps instead (writing its PID first); badbytes prints undecodable output and
-# fails.
+# the .glb argument. FAKE_BLENDER=sleep sleeps instead (writing its PID first), stubborn does too but ignores SIGTERM;
+# badbytes prints undecodable output and fails.
 FAKE_BLENDER = r'''
-import json, os, struct, sys, time
+import json, os, signal, struct, sys, time
 record = os.environ["FAKE_RECORD"]
 with open(os.path.join(record, "blender-env.jsonl"), "a") as f:
     f.write(json.dumps({k: os.environ.get(k) for k in %(keys)r}) + "\n")
 mode = os.environ.get("FAKE_BLENDER", "")
-if mode == "sleep":
+if mode == "stubborn":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if mode in ("sleep", "stubborn"):
     with open(os.path.join(record, "blender.pid.tmp"), "w") as f:
         f.write(str(os.getpid()))
     os.replace(os.path.join(record, "blender.pid.tmp"), os.path.join(record, "blender.pid"))
@@ -122,41 +128,58 @@ def gone_within(pids, seconds):
     return not any(alive(p) for p in pids)
 
 
+def no_core():
+    """preexec for the processes these tests signal: no core file, should a SIGQUIT ever end one."""
+    import resource
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+
+def kill_group(pgid):
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
 def write_tool(path, body):
     with open(path, "w") as f:
-        f.write(f"#!{sys.executable}\n" + body % {"keys": PRIVATE})
+        f.write(f"#!{sys.executable}\n" + body % {"keys": PRIVATE + BLENDER_VARS})
     os.chmod(path, 0o755)
 
 
 @unittest.skipIf(os.name == "nt", "stand-in tools are scripts with a #! line, and the signals are POSIX ones")
 class StepCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="spindle-godot-step-")
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="spindle-godot-step-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         j = lambda *p: os.path.join(self.tmp, *p)  # noqa: E731
         self.bin, self.record, self.decoy, self.out = j("bin"), j("record"), j("decoy"), j("out")
-        for d in (self.bin, self.record, self.out) + tuple(j("decoy", s) for s in ("home", "config", "data", "cache")):
+        decoys = {k: j("decoy", k.lower()) for k in PRIVATE + BLENDER_VARS}
+        for d in (self.bin, self.record, self.out) + tuple(decoys.values()):
             os.makedirs(d)
         write_tool(j("bin", "blender"), FAKE_BLENDER)
         write_tool(j("bin", "godot"), FAKE_GODOT)
         self.result = default_result()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("FAKE_", "SPINDLE_GODOT"))}
-        self.env.update(PATH=self.bin + os.pathsep + os.environ.get("PATH", ""), SPINDLE_GODOT=j("bin", "godot"),
-                        FAKE_RECORD=self.record, FAKE_RESULT=j("result.json"), HOME=j("decoy", "home"),
-                        XDG_CONFIG_HOME=j("decoy", "config"), XDG_DATA_HOME=j("decoy", "data"),
-                        XDG_CACHE_HOME=j("decoy", "cache"))
+        self.env.update(decoys, PATH=self.bin + os.pathsep + os.environ.get("PATH", ""),
+                        SPINDLE_GODOT=j("bin", "godot"), FAKE_RECORD=self.record, FAKE_RESULT=j("result.json"))
 
     def start(self, **extra):
         with open(self.env["FAKE_RESULT"], "w") as f:
             json.dump(self.result, f)
-        return subprocess.Popen([sys.executable, SCRIPT, self.out], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                env=dict(self.env, **extra), start_new_session=True)
+        proc = subprocess.Popen([sys.executable, SCRIPT, self.out], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                env=dict(self.env, **extra), start_new_session=True, cwd=self.tmp,
+                                preexec_fn=no_core)
+        # After the test's own checks: anything the step left in the session this test started, so no sleeper
+        # outlives the test.
+        self.addCleanup(kill_group, proc.pid)
+        return proc
 
     def finish(self, proc, timeout=120):
         try:
             data, _ = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)  # the group this test started; the leader is still running
+            kill_group(proc.pid)  # the session this test started; the leader is still running
             data, _ = proc.communicate()
             self.fail(f"godot_import.py still ran after {timeout} s:\n{data.decode('utf-8', 'replace')[-3000:]}")
         return proc.returncode, data.decode("utf-8", "replace")
@@ -190,6 +213,8 @@ class PrivateHome(StepCase):
                 for key in PRIVATE:
                     self.assertTrue(self.under_out(env[key]),
                                     f"{tool} ran with {key}={env[key]}, outside the step's folder {self.out}")
+                for key in BLENDER_VARS:
+                    self.assertIsNone(env[key], f"{tool} ran with {key}={env[key]}")
         self.assertEqual(self.decoy_files(), [])
 
     def test_real_godot_writes_nothing_in_the_callers_xdg_folders(self):
@@ -201,6 +226,8 @@ class PrivateHome(StepCase):
         self.assertTrue(os.path.isfile(os.path.join(self.out, "project", "core.glb.import")),
                         f"Godot did not import the stand-in scenes:\n{text[-3000:]}")
         self.assertEqual(self.decoy_files(), [], "Godot wrote into the caller's HOME or XDG folders")
+        print(f"\ntest_godot_import: the real Godot ({godot}) imported the stand-in scenes and wrote nothing in the "
+              "decoy home folders", file=sys.stderr)
 
 
 class Reuse(StepCase):
@@ -231,6 +258,76 @@ class Reuse(StepCase):
         self.assertEqual(self.recorded("blender"), [], "it ran Blender into a folder it refused")
 
 
+    def test_a_folder_remade_after_the_mark_is_refused_and_kept(self):
+        self.step()
+        project = os.path.join(self.out, "project")
+        shutil.rmtree(project)  # inside this test's own temporary folder
+        os.makedirs(project)
+        with open(os.path.join(project, "keep.txt"), "w") as f:
+            f.write("someone else's")
+        rc, text = self.step()
+        self.assertEqual(rc, 2, text[-3000:])
+        self.assertTrue(os.path.isfile(os.path.join(project, "keep.txt")))
+
+    def test_a_forged_or_foreign_mark_is_refused(self):
+        project = os.path.join(self.out, "project")
+        os.makedirs(project)
+        with open(os.path.join(project, "keep.txt"), "w") as f:
+            f.write("someone else's")
+        st = os.lstat(project)
+        for name, body in (("wrong inode", {"tool": "spindle-godot-import", "made": {"project": [st.st_dev, 1]}}),
+                           ("no record", {"tool": "spindle-godot-import", "made": {}}),
+                           ("another tool", {"tool": "other", "made": {"project": [st.st_dev, st.st_ino]}}),
+                           ("not JSON", None)):
+            with self.subTest(mark=name):
+                with open(os.path.join(self.out, MARK), "w") as f:
+                    f.write("not json" if body is None else json.dumps(body))
+                rc, text = self.step()
+                self.assertEqual(rc, 2, text[-3000:])
+                self.assertTrue(os.path.isfile(os.path.join(project, "keep.txt")))
+
+    def test_a_mark_that_is_a_link_or_a_folder_is_refused(self):
+        decoy = os.path.join(self.tmp, "decoy-mark")
+        with open(decoy, "w") as f:
+            f.write("keep me")
+        os.symlink(decoy, os.path.join(self.out, MARK))
+        rc, text = self.step()
+        self.assertEqual(rc, 2, text[-3000:])
+        with open(decoy) as f:
+            self.assertEqual(f.read(), "keep me")
+        os.remove(os.path.join(self.out, MARK))  # the link this test made
+        os.makedirs(os.path.join(self.out, MARK))
+        rc, text = self.step()
+        self.assertEqual(rc, 2, text[-3000:])
+
+    def test_links_are_refused(self):
+        real = os.path.join(self.tmp, "real")
+        os.makedirs(real)
+        with open(os.path.join(real, "keep.txt"), "w") as f:
+            f.write("keep me")
+        for case in ("out is a link", "out's parent is a link", "src is a link", "project is a link"):
+            with self.subTest(case=case):
+                base = os.path.join(self.tmp, case.replace(" ", "-").replace("'", ""))
+                os.makedirs(base)
+                if case == "out is a link":
+                    out = os.path.join(base, "out")
+                    os.symlink(real, out)
+                elif case == "out's parent is a link":
+                    os.symlink(self.tmp, os.path.join(base, "up"))
+                    out = os.path.join(base, "up", "real")
+                else:
+                    out = os.path.join(base, "out")
+                    self.out = out
+                    self.step()  # a first run makes the mark
+                    folder = os.path.join(out, case.split()[0])
+                    shutil.rmtree(folder)  # inside this test's own temporary folder
+                    os.symlink(real, folder)
+                self.out = out
+                rc, text = self.step()
+                self.assertEqual(rc, 2, text[-3000:])
+                self.assertEqual(os.listdir(real), ["keep.txt"])
+
+
 class Imports(StepCase):
     def test_a_failed_import_is_a_failed_check(self):
         rc, text = self.step(FAKE_GODOT="invalid")
@@ -252,19 +349,32 @@ class Children(StepCase):
         with open(os.path.join(self.record, "blender.pid")) as f:
             self.assertTrue(gone_within([int(f.read())], 10), "the timed-out Blender is still running")
 
-    def test_sigterm_and_sigint_stop_the_child(self):
-        for sig in (signal.SIGTERM, signal.SIGINT):
+    def blender_pid(self, proc):
+        pidfile = os.path.join(self.record, "blender.pid")
+        end = time.monotonic() + 60
+        while not os.path.isfile(pidfile) and time.monotonic() < end and proc.poll() is None:
+            time.sleep(0.05)
+        self.assertTrue(os.path.isfile(pidfile), "the stand-in Blender never started")
+        with open(pidfile) as f:
+            return int(f.read())
+
+    def test_a_signal_during_a_timeout_stop_waits_for_the_kill(self):
+        proc = self.start(FAKE_BLENDER="stubborn", SPINDLE_GODOT_IMPORT_TIMEOUT="1")
+        child = self.blender_pid(proc)
+        time.sleep(4)  # the timeout (1 s) has asked it to end, and it ignores that; the kill is due at 11 s
+        os.kill(proc.pid, signal.SIGTERM)
+        rc, text = self.finish(proc, 60)
+        self.assertEqual(rc, 128 + signal.SIGTERM, text[-3000:])
+        self.assertTrue(gone_within([child], 5), "a signal during the stop left the stubborn Blender running")
+
+    def test_stop_signals_stop_the_child(self):
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
             with self.subTest(signal=sig.name):
                 pidfile = os.path.join(self.record, "blender.pid")
                 if os.path.exists(pidfile):
                     os.remove(pidfile)
                 proc = self.start(FAKE_BLENDER="sleep")
-                end = time.monotonic() + 60
-                while not os.path.isfile(pidfile) and time.monotonic() < end and proc.poll() is None:
-                    time.sleep(0.05)
-                self.assertTrue(os.path.isfile(pidfile), "the stand-in Blender never started")
-                with open(pidfile) as f:
-                    child = int(f.read())
+                child = self.blender_pid(proc)
                 os.kill(proc.pid, sig)
                 rc, text = self.finish(proc, 60)
                 self.assertEqual(rc, 128 + sig, text[-3000:])
