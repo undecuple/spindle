@@ -14,12 +14,22 @@ A structurally valid GLB can still carry a wrong duration or a dangling sidecar;
 lengths only: whether Godot's import keeps every intermediate key of a fast clip is a check of the port's import
 settings, not of Spindle's export.
 
-Blender and Godot run with a private home under OUT/src/home: HOME and the XDG config, data, cache and state folders
-(on Windows APPDATA and LOCALAPPDATA too), so neither reads nor writes the user's own settings. OUT may be reused: the
-step marks it (OUT/.spindle-godot-import) and at the next run deletes only the two folders it made there itself, src
-and project, so nothing from an earlier run can satisfy a check. It refuses an OUT that is a link, or one holding a
-src or project it did not make or that is a link, and never follows a link. Each Blender or Godot run is stopped after $SPINDLE_GODOT_IMPORT_TIMEOUT seconds (default 600),
-with the end of its log; on SIGTERM or SIGINT the running child is stopped too and the step exits 128 + the signal.
+Blender and Godot run with a private home under OUT/src/home: HOME, the XDG config, data, cache and state folders
+and PYTHONUSERBASE (on Windows also USERPROFILE, APPDATA and LOCALAPPDATA), without any BLENDER_USER_* variable, so
+neither reads nor writes the user's own settings.
+
+OUT may be reused. The step records what it made there in a mark, OUT/.spindle-godot-import (JSON: the device and
+inode of the src and project folders it made), and at the next run deletes only those two folders, and only when
+each is still the very folder the mark names; so nothing from an earlier run can satisfy a check. It never follows a
+link and refuses (exit 2, deleting nothing) an OUT whose path holds a link, a mark that is a link, not a regular file,
+not yours or not a mark, and a src or project the mark doesn't name. The mark is created with O_EXCL|O_NOFOLLOW and
+never written in place: a new record goes to a fresh file beside it, which then replaces it.
+
+Each Blender or Godot run is stopped after $SPINDLE_GODOT_IMPORT_TIMEOUT seconds (default 600; terminate, 10 s, then
+kill), with the end of its log. On SIGTERM, SIGINT, SIGHUP or SIGQUIT (SIGBREAK on Windows) the running child is
+stopped too and the step exits 128 + the signal; a signal that arrives while a child is being started or stopped is
+held until that is done. On Linux each child also gets SIGKILL from the kernel if the step dies first
+(PR_SET_PDEATHSIG).
 
 Prints every failed check and exits 1 if there was one (or a tool failed or timed out), 2 when OUT can't be used.
 Uses only synthetic files the test writes.
@@ -29,6 +39,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 
@@ -40,47 +51,141 @@ import fixture  # noqa: E402
 import kz3_fixture  # noqa: E402
 import test_rc_hd_level  # noqa: E402
 
-# The folders the step makes in OUT, the only ones it ever deletes, and the mark that says it made them.
+# The folders the step makes in OUT, the only ones it ever deletes, and the mark that records them.
 OWNED = ("src", "project")
 MARK = ".spindle-godot-import"
+MARK_TOOL = "spindle-godot-import"
 TIMEOUT = float(os.environ.get("SPINDLE_GODOT_IMPORT_TIMEOUT") or 600)
+GRACE = 10  # seconds between asking a child to end and killing it
+BLENDER_USER_VARS = ("BLENDER_USER_CONFIG", "BLENDER_USER_SCRIPTS", "BLENDER_USER_RESOURCES",
+                     "BLENDER_USER_EXTENSIONS", "BLENDER_USER_DATAFILES")
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
-stopping = False
+class held:
+    """Stop signals: one exits the step at once (SystemExit 128 + the signal), except while a child is being
+    started or stopped; then it is held (a flag, not a blocked signal mask, which the child would inherit) and
+    acted on when that is done. Use `with held():` around a start or a stop."""
+    pending = None
+    exiting = False
+    depth = 0
+
+    def __enter__(self):
+        held.depth += 1
+
+    def __exit__(self, *exc):
+        held.depth -= 1
+        if held.depth == 0 and held.pending is not None and not held.exiting and exc[0] is None:
+            exit_on(held.pending)
+        return False
+
+
+def exit_on(signum):
+    held.exiting = True
+    print(f"godot import: stopped by {signal.Signals(signum).name}", file=sys.stderr, flush=True)
+    raise SystemExit(128 + signum)
 
 
 def on_signal(signum, frame):
-    """SIGTERM or SIGINT: exit 128 + the signal; run() stops the running child on the way out."""
-    global stopping
-    if not stopping:  # a second signal while the child is being stopped does not cut that short
-        stopping = True
-        print(f"godot import: stopped by {signal.Signals(signum).name}", file=sys.stderr, flush=True)
-        raise SystemExit(128 + signum)
+    if held.pending is None:
+        held.pending = signum
+    if held.depth == 0 and not held.exiting:
+        exit_on(held.pending)
 
 
-signal.signal(signal.SIGTERM, on_signal)
-signal.signal(signal.SIGINT, on_signal)
+for _name in ("SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT", "SIGBREAK"):
+    if hasattr(signal, _name):
+        signal.signal(getattr(signal, _name), on_signal)
 
-out = os.path.abspath(sys.argv[1])
-if os.path.islink(out):
-    print(f"godot import: {out} is a link; give a real folder", file=sys.stderr)
+
+def refuse(text):
+    print(f"godot import: {text}; nothing was deleted", file=sys.stderr)
     sys.exit(2)
+
+
+def read_mark(path):
+    """The record in an existing mark, after lstat shows a regular file of yours; it is opened with O_NOFOLLOW and
+    only read. Refuses anything else."""
+    st = os.lstat(path)
+    if not stat.S_ISREG(st.st_mode):
+        refuse(f"{path} is a link or not a regular file")
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        refuse(f"{path} belongs to another user")
+    try:
+        fd = os.open(path, os.O_RDONLY | NOFOLLOW)
+        with os.fdopen(fd, encoding="utf-8") as stream:
+            record = json.load(stream)
+    except (OSError, ValueError) as error:
+        refuse(f"{path} can't be read as this step's mark ({error})")
+    if not isinstance(record, dict) or record.get("tool") != MARK_TOOL or not isinstance(record.get("made"), dict):
+        refuse(f"{path} is not this step's mark")
+    return st, record
+
+
+def write_new(path, record):
+    """Create path for the record with O_CREAT|O_EXCL|O_NOFOLLOW: never an existing file, never through a link."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600)
+    except OSError as error:
+        refuse(f"can't create {path} ({error})")
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(record, stream)
+        stream.write("\n")
+
+
+def claim(out):
+    """Check what an earlier run left in out, delete only the folders it made, make them anew and record them."""
+    mark = os.path.join(out, MARK)
+    old = read_mark(mark) if os.path.lexists(mark) else None
+    made = old[1]["made"] if old else {}
+    for name in OWNED:
+        path = os.path.join(out, name)
+        if not os.path.lexists(path):
+            continue
+        st = os.lstat(path)
+        if not stat.S_ISDIR(st.st_mode):
+            refuse(f"{path} is a link or not a folder")
+        if made.get(name) != [st.st_dev, st.st_ino]:
+            refuse(f"{path} exists and this step did not make it (its mark doesn't name that folder); give an empty "
+                   "or new folder")
+    for name in OWNED:
+        path = os.path.join(out, name)
+        if os.path.lexists(path):
+            try:
+                shutil.rmtree(path)
+            except OSError as error:
+                print(f"godot import: can't clear {path} ({error})", file=sys.stderr)
+                sys.exit(2)
+    record = {"tool": MARK_TOOL, "made": {}}
+    for name in OWNED:
+        path = os.path.join(out, name)
+        try:
+            os.mkdir(path)
+        except OSError as error:
+            refuse(f"can't make {path} ({error})")
+        st = os.lstat(path)
+        record["made"][name] = [st.st_dev, st.st_ino]
+    if old is None:
+        write_new(mark, record)
+        return
+    new = os.path.join(out, f"{MARK}.{os.getpid()}.new")
+    write_new(new, record)
+    st = os.lstat(mark)
+    if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (old[0].st_dev, old[0].st_ino):
+        refuse(f"{mark} changed while this step ran; the new record is in {new}")
+    os.replace(new, mark)
+
+
+given = sys.argv[1]
+out = os.path.realpath(given)
+if os.path.abspath(given) != out:
+    refuse(f"{os.path.abspath(given)} has a link in its path (it is {out}); give the folder's real path")
 os.makedirs(out, exist_ok=True)
-mark = os.path.join(out, MARK)
-for name in OWNED:
-    path = os.path.join(out, name)
-    if os.path.lexists(path) and (not os.path.isfile(mark) or os.path.islink(path) or not os.path.isdir(path)):
-        print(f"godot import: {path} exists and this step did not make it; give an empty or new folder",
-              file=sys.stderr)
-        sys.exit(2)
-with open(mark, "w", encoding="utf-8") as stream:
-    stream.write("Made by Spindle's tests/godot_import.py, which deletes " + ", ".join(OWNED) + " here at its next "
-                 "run.\n")
-for name in OWNED:  # this step's own folders from an earlier run, never followed through a link
-    if os.path.isdir(os.path.join(out, name)):
-        shutil.rmtree(os.path.join(out, name))
+if os.path.realpath(out) != out:
+    refuse(f"{out} became a link")
+claim(out)
+src = os.path.join(out, "src")
 project = os.path.join(out, "project")
-os.makedirs(project)
 blender = shutil.which("blender")
 godot = os.environ.get("SPINDLE_GODOT") or shutil.which("godot")
 if not blender or not godot:
@@ -88,11 +193,14 @@ if not blender or not godot:
 
 
 def private_env(home):
-    """The environment for Blender and Godot: everything as given, except a home and settings folders of their own."""
-    env = dict(os.environ, HOME=home)
+    """The environment for Blender and Godot: everything as given, except a home and settings folders of their own
+    and no BLENDER_USER_* variables."""
+    env = {k: v for k, v in os.environ.items() if k.upper() not in BLENDER_USER_VARS}
+    env["HOME"] = home
     folders = {"XDG_CONFIG_HOME": "config", "XDG_DATA_HOME": "data", "XDG_CACHE_HOME": "cache",
-               "XDG_STATE_HOME": "state"}
+               "XDG_STATE_HOME": "state", "PYTHONUSERBASE": "python"}
     if os.name == "nt":
+        env["USERPROFILE"] = home
         folders.update(APPDATA=os.path.join("AppData", "Roaming"), LOCALAPPDATA=os.path.join("AppData", "Local"))
     for key, sub in folders.items():
         env[key] = os.path.join(home, sub)
@@ -100,7 +208,25 @@ def private_env(home):
     return env
 
 
-src = os.path.join(out, "src")
+def die_with_step():
+    """Linux: a preexec function that has the kernel SIGKILL the child when this step dies (PR_SET_PDEATHSIG), and
+    ends the child at once if the step is already gone. None elsewhere."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        import ctypes
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+    except (ImportError, OSError, AttributeError):
+        return None
+    step = os.getpid()
+
+    def preexec():
+        prctl(1, int(signal.SIGKILL), 0, 0, 0)  # PR_SET_PDEATHSIG
+        if os.getppid() != step:
+            os._exit(125)
+    return preexec
+
+
 env = private_env(os.path.join(src, "home"))
 checks = 0
 failures = []
@@ -120,11 +246,11 @@ def tail(log):
 
 
 def stop(proc):
-    """Stop one child of this step: terminate, a short wait, then kill."""
+    """Stop one child of this step: terminate, GRACE seconds, then kill. Call it with signals held."""
     if proc.poll() is None:
         proc.terminate()
         try:
-            proc.wait(timeout=10)
+            proc.wait(timeout=GRACE)
         except subprocess.TimeoutExpired:
             proc.kill()
     proc.wait()
@@ -132,16 +258,22 @@ def stop(proc):
 
 def run(cmd, log):
     with open(log, "w", encoding="utf-8") as stream:
-        proc = subprocess.Popen(cmd, stdout=stream, stderr=subprocess.STDOUT, env=env)
+        proc = None
         try:
+            with held():
+                proc = subprocess.Popen(cmd, stdout=stream, stderr=subprocess.STDOUT, env=env,
+                                        preexec_fn=die_with_step())
             code = proc.wait(timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
-            stop(proc)
+            with held():
+                stop(proc)
             print(tail(log))
             sys.exit(f"godot import: {' '.join(cmd[:4])} ... timed out after {TIMEOUT:g} s and was stopped "
                      f"(log: {log})")
-        except BaseException:  # a signal (SystemExit from on_signal) or anything else: never leave the child
-            stop(proc)
+        except BaseException:  # a stop signal (SystemExit) or anything else: never leave the child running
+            if proc is not None:
+                with held():
+                    stop(proc)
             raise
     if code:
         print(tail(log))

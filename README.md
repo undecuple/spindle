@@ -182,14 +182,16 @@ can't: that shared meshes stay one Mesh resource, that custom properties arrive 
 mesh keeps its skin and skeleton, that each clip lasts as long as its source keys at any frame rate, and that the
 colour sidecar sits beside the GLB. It checks clip lengths only: whether Godot's import keeps every intermediate key
 of a fast clip depends on the port's import settings and is checked on the Loom side. Blender and Godot run there
-with a private home and XDG folders inside the step's output folder, so your own Godot and Blender settings are never
-read or written; a reused output folder starts clean (the step deletes only the `src/` and `project/` folders it made
-there itself, never through a link), and an import Godot marks `valid=false` fails the check.
+with a private home, XDG folders and Python user folder inside the step's output folder, and without any
+`BLENDER_USER_*` variable, so your own Godot and Blender settings are never read or written. A reused output folder
+starts clean: the step deletes only the `src/` and `project/` folders its mark records it made, never through a
+link, and refuses anything else. An import Godot marks `valid=false` fails the check.
 
-Each step runs in a process group of its own and is stopped after `--timeout` seconds (default 3600). Ctrl+C or a
-SIGTERM to `tests/run.py` stops the running step and everything it started, and nothing else, then exits non-zero
-with the outputs kept. On Windows the stop goes to the step's process group and its process tree (not yet tested
-there).
+Every step runs with such a private home, in a process group of its own, and is stopped after `--timeout` seconds
+(default 3600). Ctrl+C, SIGTERM, SIGHUP or SIGQUIT to `tests/run.py` stops the running step and everything in its
+group, and nothing else, then exits non-zero with the outputs kept; whatever a step leaves running when it exits is
+stopped too. On Linux a step also dies with the runner if the runner is killed outright. On Windows (not yet tested
+there) a stop is `taskkill /T /F` on the step's process tree.
 
 | Path | Contents |
 |---|---|
