@@ -8,10 +8,12 @@ The steps come from the test inventory (tests/suites.py, which reads tests/suite
 in this order (--list prints their names):
 1. core: the pure-Python tests (python3 -m unittest discover -s tests), as the flake's `core` check.
 2. Each headless Blender suite tests/blender_<name>.py, as the flake's check <name>: blender -b --factory-startup
-   --python-exit-code 1 -P tests/blender_<name>.py -- OUT/<name>, with a private HOME.
+   --python-exit-code 1 -P tests/blender_<name>.py -- OUT/<name>.
 3. Each script suites.json lists, as the flake's check of the same name: kz3-cli runs tests/kz3_cli.sh OUT/kz3-cli
    (Linux and macOS; it needs bash), and godot-import runs tests/godot_import.py OUT/godot-import (it needs Godot 4:
    $SPINDLE_GODOT or godot on PATH).
+Every step but core runs with a private home, OUT/<name>.home: HOME and the XDG config, data, cache and state
+folders (on Windows APPDATA and LOCALAPPDATA too), so Blender and Godot never read or write your own settings.
 A step whose needs are missing here (bash, Godot, network, game files) is skipped with the reason. When a Blender
 suite or a script exported glTF (outside any "refusals" folder), every file must pass the Khronos glTF validator.
 
@@ -181,6 +183,19 @@ def has_gltf(folder):
     return False
 
 
+def private_home(home):
+    """The variables that give a step a home and settings folders of its own, under home (made here)."""
+    env = {"HOME": home}
+    folders = {"XDG_CONFIG_HOME": "config", "XDG_DATA_HOME": "data", "XDG_CACHE_HOME": "cache",
+               "XDG_STATE_HOME": "state"}
+    if os.name == "nt":
+        folders.update(APPDATA=os.path.join("AppData", "Roaming"), LOCALAPPDATA=os.path.join("AppData", "Local"))
+    for key, sub in folders.items():
+        env[key] = os.path.join(home, sub)
+        os.makedirs(env[key], exist_ok=True)
+    return env
+
+
 def start_step(cmd, cwd, env, stdout):
     """Start a step in a process group of its own, so that stopping it stops everything it started, and only that."""
     if os.name == "nt":
@@ -316,11 +331,8 @@ def run_steps(args, steps, chosen):
         else:
             folder = os.path.join(out, name)
             os.makedirs(folder, exist_ok=True)
-            senv = env
+            senv = dict(env, **private_home(os.path.join(out, f"{name}.home")))
             if step.kind == "blender":
-                home = os.path.join(out, f"{name}.home")
-                os.makedirs(home, exist_ok=True)
-                senv = dict(env, HOME=home)
                 cmd = [blender] + BLENDER_ARGS + [f"tests/{step.file}", "--", folder]
             else:
                 cmd = (["bash"] if step.file.endswith(".sh") else [sys.executable]) + [f"tests/{step.file}", folder]
