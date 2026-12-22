@@ -118,7 +118,8 @@ Exit codes:
 - `0`: done;
 - `1`: the build or export failed, including an output that can't be written;
 - `2`: bad arguments, an unknown reader, missing input, reader options that are unknown, missing or outside their
-  choices, an input the reader refuses, or a scene that fails validation.
+  choices, an input the reader refuses, a scene that fails validation, or a texture file the scene names that is
+  missing, a folder or can't be read.
 
 Readers take their options as `--option KEY=VALUE` (for example `--option game=rc1`); the same names appear in the
 import dialog.

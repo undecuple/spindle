@@ -6,7 +6,7 @@ knows a game format.
 
 | Module | What it does | Needs Blender |
 |---|---|---|
-| `schema.py` | The neutral scene format: its documentation and `validate()` | no |
+| `schema.py` | The neutral scene format: its documentation, `validate()` and `check_textures()` | no |
 | `registry.py` | `Reader`, the `registry`, and `load_formats()`, which finds `formats/<title>/` packages | no |
 | `files.py` | `write_once(path, data)` for the files a reader writes beside the conversion, such as decoded textures: created once, reused when the bytes match, never overwritten | no |
 | `build.py` | `build(scene, folder)`: textures, materials, meshes, skins, skeletons, animations and instanced objects in a new collection | yes |
@@ -42,9 +42,19 @@ Exit codes:
   written, a path taken by a folder). For the colour sidecar and the `--record` file the message is one line, without
   a traceback;
 - 2: bad arguments, an unknown reader, a missing input, reader options that do not fit the reader (unknown, missing
-  or outside their choices), an input the reader refuses (malformed, or an option value it cannot use), or a scene
-  that fails validation. The message is one line, without a traceback, also when the `--record` file can't be
-  written either.
+  or outside their choices), an input the reader refuses (malformed, or an option value it cannot use), a scene
+  that fails validation, or a texture file the scene names that can't be used. The message is one line, without a
+  traceback, also when the `--record` file can't be written either.
+
+**Texture files.** After validation and before the build, `schema.check_textures(scene, folder)` checks every texture
+the scene names (from a scene file or a reader; relative paths from the scene file's or the input's folder): the file
+must exist and be a regular file that opens for reading. A missing file (or a broken link), a folder, a FIFO or
+device, or a file without read permission exits with 2, in one line that names the texture, its resolved path and
+the material slots that use it (`materials[0] "wall" base_color_texture`, `materials[0] "wall" textures[0] "glow"
+(emission)`, or "used by no material"). Only the file is checked, not its contents: a file that opens but isn't an
+image Blender can decode is left to the build. The check and the build are not one step, so a file that goes
+missing or unreadable after the check, while the build loads it, is a build failure: exit 1 in one line ("export
+failed", naming the texture and the file).
 
 ## Importing in Blender
 
@@ -395,4 +405,9 @@ reader with its game profile, and both Killzone 3 input forms (a loose core with
 entry). Without a required option, with an unknown one or with a value outside the choices, the operator must refuse
 with a message naming the option and build nothing. It also checks the dialog's rows and the problems it lists, and
 that the CLI answers the same mistakes, and a malformed input, with exit 2 and no traceback, and an output it can't
-write (the colour sidecar, the `--record` file, a read-only folder) with exit 1 in one line.
+write (the colour sidecar, the `--record` file, a read-only folder) with exit 1 in one line. Scenes naming a missing
+texture (as a base colour and in a named slot), a folder or a file that can't be read exit with 2 in one line naming
+the file and the slot, with no `.glb`; so does a stand-in reader's scene with a missing texture, and a texture that
+disappears after the check (the check skipped) exits with 1 in one line. `tests/test_core.py` checks
+`check_textures` without Blender: the fixture's files, a missing file, an absolute path, an unused texture, many
+users shortened, a folder, a broken link, a FIFO (refused without being opened) and a file without read permission.

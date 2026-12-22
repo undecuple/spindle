@@ -14,12 +14,17 @@ runner's conversion cache; after a failure it lists only the files the reader cr
 
 Before a read, the options are checked against what the reader declares (registry.check_options, the same check
 the import dialog runs): an unknown option, a missing required one or a value outside its choices exits with 2. So
-does an input the reader refuses (malformed, or an option value it cannot use).
+does an input the reader refuses (malformed, or an option value it cannot use). Every texture file the scene names
+(from a scene file or a reader) is checked before the build (schema.check_textures): a file that is missing, a
+folder, not a regular file or can't be opened for reading exits with 2, in one line naming the file and the material
+slots that use it.
 
 Exit codes: 0 done, 1 build or export failed, 2 bad arguments, options, input or scene. Only errors before the
-build (arguments, options, the input, the reader, the scene's validation) give 2. An output that can't be written (a
-full disk, a folder that can't be written, a path taken by a folder) is an export failure, 1; for the colour sidecar
-and the --record file the message is one line (the glTF exporter and Blender's .blend writer report their own).
+build (arguments, options, the input, the reader, the scene's validation, its texture files) give 2. A texture file
+that goes missing or unreadable after that check, while the build loads it, is a build failure: 1 in one line. An
+output that can't be written (a full disk, a folder that can't be written, a path taken by a folder) is an export
+failure, 1; for the colour sidecar and the --record file the message is one line (the glTF exporter and Blender's
+.blend writer report their own).
 Blender's own --python-exit-code 1 turns an unexpected Python error into 1 as well.
 """
 import argparse
@@ -76,8 +81,8 @@ def finish(scene, folder, out, blend, cameras=False, instance_colors="sidecar", 
 
 
 def finish_or_fail(*args):
-    """finish(), with an output that can't be written reported in one line as an export failure: 1, not the 2 of
-    bad arguments or input. Returns the exit code."""
+    """finish(), with an output that can't be written, or a texture file that can't be loaded during the build,
+    reported in one line as an export failure: 1, not the 2 of bad arguments or input. Returns the exit code."""
     try:
         finish(*args)
     except OSError as error:
@@ -118,7 +123,7 @@ def main(argv):
         if args.command == "scene":
             with open(args.scene, encoding="utf-8") as stream:
                 scene = json.load(stream)
-            schema.validate(scene)
+            schema.check_textures(schema.validate(scene), os.path.dirname(os.path.abspath(args.scene)))
             code = finish_or_fail(scene, os.path.dirname(os.path.abspath(args.scene)), args.out, args.blend,
                                   args.cameras, args.instance_colors, args.record)
             finished = code == 0
@@ -133,6 +138,7 @@ def main(argv):
         if not os.path.exists(args.input):
             raise FileNotFoundError(args.input)
         scene = schema.validate(registry.run_reader(reader, args.input, options))
+        schema.check_textures(scene, os.path.dirname(os.path.abspath(args.input)))
         code = finish_or_fail(scene, os.path.dirname(os.path.abspath(args.input)), args.out, args.blend,
                               args.cameras, args.instance_colors, args.record)
         finished = code == 0
