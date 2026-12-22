@@ -12,10 +12,12 @@ in this order (--list prints their names):
 3. Each script suites.json lists, as the flake's check of the same name: kz3-cli runs tests/kz3_cli.sh OUT/kz3-cli
    (Linux and macOS; it needs bash), and godot-import runs tests/godot_import.py OUT/godot-import (it needs Godot 4:
    $SPINDLE_GODOT or godot on PATH).
-Every step but core runs with a private home, OUT/<name>.home: HOME and the XDG config, data, cache and state
-folders (on Windows APPDATA and LOCALAPPDATA too), so Blender and Godot never read or write your own settings.
-A step whose needs are missing here (bash, Godot, network, game files) is skipped with the reason. When a Blender
-suite or a script exported glTF (outside any "refusals" folder), every file must pass the Khronos glTF validator.
+Every step runs with a private home, OUT/<name>.home: HOME, the XDG config, data, cache and state folders and
+PYTHONUSERBASE (on Windows also USERPROFILE, APPDATA and LOCALAPPDATA), without any BLENDER_USER_* variable, so
+Blender, Godot and Python never read or write your own settings; so does the Blender version check, in a throwaway
+folder. A step whose needs are missing here (bash, Godot, network, game files) is skipped with the reason. When a
+Blender suite or a script exported glTF (outside any "refusals" folder), every file must pass the Khronos glTF
+validator.
 
 Blender comes from --blender, then $SPINDLE_BLENDER, then PATH. Spindle supports Blender 4.2 and later and is tested
 on 5.2.2 LTS (the Nix pin): an older Blender is refused; another 4.2+ version runs with a warning, or is refused
@@ -26,11 +28,18 @@ shipped). $SPINDLE_GLTF_VALIDATOR (set by the Nix shell) names an unpacked copy;
 once into the user's cache folder ($XDG_CACHE_HOME/spindle, ~/Library/Caches/spindle or %LOCALAPPDATA%\\spindle)
 and its SHA-512 checked against the pin before it is unpacked. It runs with the system's Node.js.
 
-Each step runs in a process group of its own (a new session; on Windows a new process group). A step that runs
-longer than --timeout seconds (default 3600; 0 for none) is stopped and fails. On SIGTERM or SIGINT (Ctrl+C) the
-runner stops the running step and everything it started, by that group's own id: SIGTERM, up to 10 seconds, then
-SIGKILL; it never stops anything else. It then exits 128 + the signal and keeps the outputs. On Windows the stop is a
-CTRL_BREAK_EVENT to the step's group, then `taskkill /T /F` on the step's own process tree (untested there).
+Each step runs in a process group of its own (a new session; on Windows a new process group), started from the main
+thread. A step that runs longer than --timeout seconds (default 3600; 0 for none) is stopped and fails. Stopping a
+step means its group, by the group's own id: SIGTERM, up to 10 seconds for the group to empty, then SIGKILL; nothing
+outside the group is ever signalled. When a step's leader exits, anything it left running in its group is stopped
+the same way and named in the step's line (its PID stays reserved until then: the leader is reaped last). On SIGTERM,
+SIGINT (Ctrl+C), SIGHUP or SIGQUIT the runner stops the running step, keeps the outputs and exits 128 + the signal;
+a signal that arrives while a step is being started or stopped is held until that is done. On Linux a step's leader
+also gets SIGKILL from the kernel if the runner dies without stopping it (even by SIGKILL; PR_SET_PDEATHSIG); what
+the leader started is not reached that way, and other systems have no such guard. Elsewhere than Linux the group's
+members can't be listed, so the leader's exit stands for the group's and leftovers are not counted. On Windows
+(untested there) a stop is `taskkill /T /F` on the step's PID while the leader is alive, else a CTRL_BREAK_EVENT and
+a kill of the leader, and a leader that exited is not followed further.
 
 tests/run.sh runs this inside the Nix shell. Naming suites (roundtrip, tools, rc, ..., core, kz3-cli) runs only
 those. Prints PASS, FAIL or SKIP per step and one verdict line. Exit codes: 0 all passed, 1 a step failed or timed
@@ -38,6 +47,7 @@ out (its log is named), 2 bad usage or a missing tool, 128 + N stopped by signal
 """
 import argparse
 import base64
+import contextlib
 import hashlib
 import io
 import os
@@ -72,21 +82,51 @@ class Missing(Exception):
     pass
 
 
+WINDOWS = os.name == "nt"
+# The signals that stop the runner (and with it the running step): those this platform has.
+STOP_SIGNALS = tuple(getattr(signal, n) for n in ("SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT", "SIGBREAK")
+                     if hasattr(signal, n))
+# Variables that point Blender at the user's own folders; a step's private environment drops them.
+BLENDER_USER_VARS = ("BLENDER_USER_CONFIG", "BLENDER_USER_SCRIPTS", "BLENDER_USER_RESOURCES",
+                     "BLENDER_USER_EXTENSIONS", "BLENDER_USER_DATAFILES")
+
+
 class Stopped(Exception):
-    """SIGTERM or SIGINT arrived."""
+    """A stop signal (SIGTERM, SIGINT, SIGHUP, SIGQUIT; SIGBREAK on Windows) arrived."""
 
     def __init__(self, signum):
         super().__init__(signum)
         self.signum = signum
 
 
-_stopping = [False]
+class _Signals:
+    """The runner's signal state. A stop signal raises Stopped at once, except while a step is being started or
+    stopped: then it is held (a flag, not a blocked signal mask, which the step would inherit) and raised when that
+    is done, so a start is never left half-tracked and a stop always gets to its KILL."""
+    pending = None
+    raised = False
+    depth = 0
 
 
 def _on_signal(signum, frame):
-    if not _stopping[0]:  # later signals while a step is being stopped do not cut that short
-        _stopping[0] = True
-        raise Stopped(signum)
+    if _Signals.pending is None:
+        _Signals.pending = signum
+    if _Signals.depth == 0 and not _Signals.raised:
+        _Signals.raised = True
+        raise Stopped(_Signals.pending)
+
+
+@contextlib.contextmanager
+def _held():
+    """Hold stop signals for the block; raise Stopped after it when one arrived meanwhile."""
+    _Signals.depth += 1
+    try:
+        yield
+    finally:
+        _Signals.depth -= 1
+    if _Signals.depth == 0 and _Signals.pending is not None and not _Signals.raised:
+        _Signals.raised = True
+        raise Stopped(_Signals.pending)
 
 
 def suite_files(tests=HERE):
@@ -110,8 +150,10 @@ def find_blender(given=None):
 
 
 def blender_version(blender):
-    out = subprocess.run([blender, "-b", "--factory-startup", "--version"], capture_output=True, text=True,
-                         timeout=300).stdout
+    """Blender's version, asked with a throwaway private home (its own temporary folder)."""
+    with tempfile.TemporaryDirectory(prefix="spindle-blender-version-") as home:
+        out = subprocess.run([blender, "-b", "--factory-startup", "--version"], capture_output=True, text=True,
+                             env=private_env(os.environ, home), timeout=300).stdout
     m = re.search(r"^Blender (\d+)\.(\d+)\.(\d+)", out, re.M)
     if not m:
         raise Missing(f"{blender} --version printed no Blender version")
@@ -183,12 +225,16 @@ def has_gltf(folder):
     return False
 
 
-def private_home(home):
-    """The variables that give a step a home and settings folders of its own, under home (made here)."""
-    env = {"HOME": home}
+def private_env(base, home):
+    """base with a home and settings folders of the step's own under home (made here): HOME, the XDG config, data,
+    cache and state folders and PYTHONUSERBASE (on Windows also USERPROFILE, APPDATA and LOCALAPPDATA), and without
+    the BLENDER_USER_* variables, so Blender, Godot and Python never read or write the user's own settings."""
+    env = {k: v for k, v in base.items() if k.upper() not in BLENDER_USER_VARS}
+    env["HOME"] = home
     folders = {"XDG_CONFIG_HOME": "config", "XDG_DATA_HOME": "data", "XDG_CACHE_HOME": "cache",
-               "XDG_STATE_HOME": "state"}
-    if os.name == "nt":
+               "XDG_STATE_HOME": "state", "PYTHONUSERBASE": "python"}
+    if WINDOWS:
+        env["USERPROFILE"] = home
         folders.update(APPDATA=os.path.join("AppData", "Roaming"), LOCALAPPDATA=os.path.join("AppData", "Local"))
     for key, sub in folders.items():
         env[key] = os.path.join(home, sub)
@@ -196,59 +242,159 @@ def private_home(home):
     return env
 
 
+def _die_with_runner():
+    """Linux: a preexec function that has the kernel SIGKILL the step when the runner dies, even by SIGKILL
+    (PR_SET_PDEATHSIG). The signal follows the thread that started the step, so steps start from the main thread
+    only. It reaches the step's leader only; what the leader started is in the step's group and is stopped with it
+    whenever the runner can still act. None elsewhere, or when prctl can't be found."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        import ctypes
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+    except (ImportError, OSError, AttributeError):
+        return None
+    runner = os.getpid()
+
+    def preexec():
+        prctl(1, int(signal.SIGKILL), 0, 0, 0)  # PR_SET_PDEATHSIG
+        if os.getppid() != runner:  # the runner died before that took effect
+            os._exit(125)
+    return preexec
+
+
 def start_step(cmd, cwd, env, stdout):
     """Start a step in a process group of its own, so that stopping it stops everything it started, and only that."""
-    if os.name == "nt":
+    if threading.current_thread() is not threading.main_thread():
+        raise RuntimeError("run.py starts steps from the main thread only (PR_SET_PDEATHSIG follows the thread)")
+    if WINDOWS:
         return subprocess.Popen(cmd, cwd=cwd, env=env, stdout=stdout, stderr=subprocess.STDOUT,
                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
-    return subprocess.Popen(cmd, cwd=cwd, env=env, stdout=stdout, stderr=subprocess.STDOUT, start_new_session=True)
+    return subprocess.Popen(cmd, cwd=cwd, env=env, stdout=stdout, stderr=subprocess.STDOUT, start_new_session=True,
+                            preexec_fn=_die_with_runner())
 
 
-def stop_step(proc, grace=STOP_GRACE):
-    """Stop a step's process group, by the group's own id (the step's PID): TERM, up to grace seconds, then KILL."""
-    if os.name == "nt":
-        if proc.poll() is None:
-            proc.send_signal(signal.CTRL_BREAK_EVENT)
+def group_members(pgid):
+    """The live processes in process group pgid, from /proc (Linux); None where /proc can't be read."""
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return None
+    found = []
+    for name in names:
+        if not name.isdigit():
+            continue
         try:
-            proc.wait(timeout=grace)
-        except subprocess.TimeoutExpired:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
-            proc.wait()
+            with open(f"/proc/{name}/stat", "rb") as f:
+                fields = f.read().rsplit(b")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        if len(fields) > 2 and fields[0] != b"Z" and int(fields[2]) == pgid:
+            found.append(int(name))
+    return found
+
+
+def _leader_exited(proc):
+    """True once the step's leader has exited. On POSIX it stays unreaped (waitid with WNOWAIT), so its PID, the
+    group's id, cannot be reused until the group has been stopped and the leader is reaped."""
+    if proc.returncode is not None:
+        return True
+    if WINDOWS or not hasattr(os, "waitid"):
+        return proc.poll() is not None
+    try:
+        return os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None
+    except ChildProcessError:
+        return True
+
+
+def _wait_leader(proc, timeout):
+    """Wait for the step's leader to exit, without reaping it (see _leader_exited); TimeoutExpired past timeout."""
+    if WINDOWS or not hasattr(os, "waitid"):
+        proc.wait(timeout=timeout or None)
+        return
+    end = time.monotonic() + timeout if timeout else None
+    while not _leader_exited(proc):
+        if end is not None and time.monotonic() >= end:
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        time.sleep(0.05)
+
+
+def _stop_windows(proc, grace):
+    """Windows (untested there): `taskkill /T /F` on the step's own PID while its leader is still alive, so the whole
+    tree is found; if taskkill can't run, a CTRL_BREAK_EVENT to the step's group (ignored without a console); then
+    the leader is killed after grace seconds. What the leader started and left behind after it exited is not found."""
+    if proc.poll() is None:
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            try:
+                proc.send_signal(getattr(signal, "CTRL_BREAK_EVENT", signal.SIGTERM))
+            except OSError:
+                pass
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def stop_step(proc, grace=None):
+    """Stop a step's process group by the group's own id (its leader's PID): TERM, up to grace seconds (STOP_GRACE)
+    for the group to empty, then KILL; then reap the leader. Signals nothing outside that group. Where /proc can't
+    be read, the leader's exit stands for the group's. Call it with signals held (_held)."""
+    grace = STOP_GRACE if grace is None else grace
+    if WINDOWS:
+        _stop_windows(proc, grace)
         return
 
     def group(sig):
         try:
             os.killpg(proc.pid, sig)
-            return True
-        except ProcessLookupError:  # nothing left in the group
-            return False
+        except ProcessLookupError:
+            pass
 
     group(signal.SIGTERM)
     end = time.monotonic() + grace
     while time.monotonic() < end:
-        if proc.poll() is not None and not group(0):
-            return
+        live = group_members(proc.pid)
+        if live == [] or (live is None and _leader_exited(proc)):
+            break
         time.sleep(0.1)
     group(signal.SIGKILL)
     proc.wait()
 
 
 def run_step(name, cmd, log, env, cwd=ROOT, timeout=None):
-    """Run one step into its log. Returns (exit code, seconds); the code is None when the step ran past timeout and
-    was stopped. SIGTERM or SIGINT (Stopped) stops the step's group before it propagates."""
+    """Run one step into its log. Returns (exit code, seconds, note): the code is None when the step ran past
+    timeout and was stopped; the note says what was stopped. After the leader exits, anything it left running in
+    its group is stopped too. A stop signal (Stopped) stops the step's group before it propagates."""
     t0 = time.monotonic()
+    note = ""
     with open(log, "w") as f:
-        proc = start_step(cmd, cwd, env, f)
+        proc = None
         try:
-            rc = proc.wait(timeout=timeout or None)
+            with _held():
+                proc = start_step(cmd, cwd, env, f)
+            _wait_leader(proc, timeout)
         except subprocess.TimeoutExpired:
-            stop_step(proc)
+            with _held():
+                stop_step(proc)
             f.write(f"\nrun: {name} ran past {timeout:g} s and was stopped\n")
-            rc = None
+            return None, time.monotonic() - t0, f"timed out after {timeout:g} s"
         except BaseException:
-            stop_step(proc)
+            if proc is not None:
+                with _held():
+                    stop_step(proc)
             raise
-    return rc, time.monotonic() - t0
+        with _held():
+            left = [] if WINDOWS else group_members(proc.pid)
+            if left is None or left:
+                stop_step(proc)
+            if left:
+                note = f"stopped {len(left)} process(es) it left running"
+                f.write(f"\nrun: {name} exited and left {len(left)} process(es) running; they were stopped\n")
+            rc = proc.wait()
+    return rc, time.monotonic() - t0, note
 
 
 def main(argv=None):
@@ -273,9 +419,10 @@ def main(argv=None):
         return 2
     chosen = args.suites or [n for n in names if not (n == "kz3-cli" and args.no_kz3_cli)]
     if threading.current_thread() is not threading.main_thread():
-        return run_steps(args, steps, chosen)
-    _stopping[0] = False
-    saved = {sig: signal.signal(sig, _on_signal) for sig in (signal.SIGTERM, signal.SIGINT)}
+        print("run: run.py runs from the main thread only", file=sys.stderr)
+        return 2
+    _Signals.pending, _Signals.raised, _Signals.depth = None, False, 0
+    saved = {sig: signal.signal(sig, _on_signal) for sig in STOP_SIGNALS}
     try:
         return run_steps(args, steps, chosen)
     except Stopped as stopped:
@@ -312,13 +459,15 @@ def run_steps(args, steps, chosen):
     except (Missing, OSError, subprocess.SubprocessError, tarfile.TarError) as e:
         print(f"run: {e}", file=sys.stderr)
         return 2
-    out = os.path.abspath(args.out) if args.out else tempfile.mkdtemp(prefix="spindle-tests-")
+    # The real path: the Godot step refuses an output folder reached through a link (macOS's /tmp and /var are).
+    out = os.path.realpath(args.out if args.out else tempfile.mkdtemp(prefix="spindle-tests-"))
     os.makedirs(out, exist_ok=True)
     env = dict(os.environ)
     if blender:
         env["PATH"] = os.path.dirname(blender) + os.pathsep + env.get("PATH", "")
     failed, skipped = [], []
     for name in chosen:
+        note = ""
         step = steps[name]
         log = os.path.join(out, f"{name}.log")
         why = suites.missing(step, env)
@@ -326,27 +475,27 @@ def run_steps(args, steps, chosen):
             print(f"SKIP {name:10} ({why})", flush=True)
             skipped.append(name)
             continue
+        senv = private_env(env, os.path.join(out, f"{name}.home"))
         if step.kind == "unit":
-            rc, secs = run_step(name, [sys.executable] + CORE_CMD, log, env, timeout=args.timeout)
+            rc, secs, note = run_step(name, [sys.executable] + CORE_CMD, log, senv, timeout=args.timeout)
         else:
             folder = os.path.join(out, name)
             os.makedirs(folder, exist_ok=True)
-            senv = dict(env, **private_home(os.path.join(out, f"{name}.home")))
             if step.kind == "blender":
                 cmd = [blender] + BLENDER_ARGS + [f"tests/{step.file}", "--", folder]
             else:
                 cmd = (["bash"] if step.file.endswith(".sh") else [sys.executable]) + [f"tests/{step.file}", folder]
-            rc, secs = run_step(name, cmd, log, senv, timeout=args.timeout)
+            rc, secs, note = run_step(name, cmd, log, senv, timeout=args.timeout)
             if rc == 0 and has_gltf(folder):
                 vlog = os.path.join(out, f"{name}.gltf-validator.log")
-                vrc, vsecs = run_step(name, [node, "tests/gltf_validate.js", validator, folder], vlog, senv,
-                                      timeout=args.timeout)
+                vrc, vsecs, vnote = run_step(name, [node, "tests/gltf_validate.js", validator, folder], vlog, senv,
+                                             timeout=args.timeout)
                 secs += vsecs
+                note = "; ".join(x for x in (note, vnote) if x)
                 if vrc != 0:
                     rc, log = vrc, vlog
-        why = f"timed out after {args.timeout:g} s; log: {log}" if rc is None else f"log: {log}"
-        print(f"{'PASS' if rc == 0 else 'FAIL'} {name:10} {secs:7.1f}s" + ("" if rc == 0 else f"  ({why})"),
-              flush=True)
+        why = "; ".join(x for x in (note, "" if rc == 0 else f"log: {log}") if x)
+        print(f"{'PASS' if rc == 0 else 'FAIL'} {name:10} {secs:7.1f}s" + (f"  ({why})" if why else ""), flush=True)
         if rc != 0:
             failed.append(name)
     ran = len(chosen) - len(skipped)
