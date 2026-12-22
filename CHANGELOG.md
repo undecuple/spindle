@@ -10,6 +10,12 @@ All notable changes to Spindle are recorded here. The format follows
   traceback), not as a codec error. ([#21])
 
 ### Tests
+- Clip timing evidence: the timing suite adds clips at 25, 24 and 30000/1001 fps whose peak is an interior key off
+  Godot's default 30 Hz import grid, and checks that each export keeps every source key at its exact time and value.
+  Beside each exported GLB it writes test-only evidence (each clip's source rate and key times, bound to the GLB's
+  SHA-256), and a three-stage check (digest, timestamps, peak) reads it. A flattened source peak, a key off its
+  frame grid, keys out of order and a stale report are each refused by their own guard. It runs in the `timing`
+  suite and, without Blender, in `core`.
 - A two-joint skin check against an independent scalar reference: the exported glTF's joints, parent order, joint
   indices, weights and palette, each rest transform times its inverse bind matrix against the identity, and the
   vertex positions at a clip's bind, midpoint and endpoint keys; then the same in Godot's import, posed straight on
