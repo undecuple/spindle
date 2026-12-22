@@ -184,14 +184,18 @@ colour sidecar sits beside the GLB. It checks clip lengths only: whether Godot's
 of a fast clip depends on the port's import settings and is checked on the Loom side. Blender and Godot run there
 with a private home, XDG folders and Python user folder inside the step's output folder, and without any
 `BLENDER_USER_*` variable, so your own Godot and Blender settings are never read or written. A reused output folder
-starts clean: the step deletes only the `src/` and `project/` folders its mark records it made, never through a
-link, and refuses anything else. An import Godot marks `valid=false` fails the check.
+starts clean: the step deletes only the `src/` and `project/` folders its mark records it made (each folder's device,
+inode and a random nonce kept in an owner file inside it must all match), never through a link, and refuses anything
+else. Its logs are written inside `src/logs/`, never through a link. An import Godot marks `valid=false` fails the
+check.
 
 Every step runs with such a private home, in a process group of its own, and is stopped after `--timeout` seconds
 (default 3600). Ctrl+C, SIGTERM, SIGHUP or SIGQUIT to `tests/run.py` stops the running step and everything in its
 group, and nothing else, then exits non-zero with the outputs kept; whatever a step leaves running when it exits is
-stopped too. On Linux a step also dies with the runner if the runner is killed outright. On Windows (not yet tested
-there) a stop is `taskkill /T /F` on the step's process tree.
+stopped too. On Linux a step's leader (only the leader, not what it started) also dies with the runner if the
+runner is killed outright. A step's log that is a link is refused, not written through. On macOS the runner can't
+list a step's group, so what a step leaves running gets SIGTERM and then SIGKILL with no grace. On Windows (not yet
+tested there) a stop is `taskkill /T /F` on the step's process tree.
 
 | Path | Contents |
 |---|---|

@@ -16,20 +16,31 @@ settings, not of Spindle's export.
 
 Blender and Godot run with a private home under OUT/src/home: HOME, the XDG config, data, cache and state folders
 and PYTHONUSERBASE (on Windows also USERPROFILE, APPDATA and LOCALAPPDATA), without any BLENDER_USER_* variable, so
-neither reads nor writes the user's own settings.
+neither reads nor writes the user's own settings. Their logs are in OUT/src/logs (core, timing, kz3, rc1,
+godot-import and godot-check .log), inside a folder this run made, each opened with O_NOFOLLOW.
 
-OUT may be reused. The step records what it made there in a mark, OUT/.spindle-godot-import (JSON: the device and
-inode of the src and project folders it made), and at the next run deletes only those two folders, and only when
-each is still the very folder the mark names; so nothing from an earlier run can satisfy a check. It never follows a
-link and refuses (exit 2, deleting nothing) an OUT whose path holds a link, a mark that is a link, not a regular file,
-not yours or not a mark, and a src or project the mark doesn't name. The mark is created with O_EXCL|O_NOFOLLOW and
-never written in place: a new record goes to a fresh file beside it, which then replaces it.
+OUT may be reused. The step records what it made there in a mark, OUT/.spindle-godot-import (JSON: for the src and
+project folders it made, each one's device, inode and a random nonce that the folder's owner file, .spindle-owner,
+holds), and at the next run deletes only those two folders, and only when each is still the very folder the mark
+names: opened with O_DIRECTORY|O_NOFOLLOW, the open folder's device and inode are the recorded ones, and its owner
+file, opened from the folder's descriptor with O_NOFOLLOW, is a regular file of yours holding the recorded nonce (an
+inode the file system reused for another folder can't pass). So nothing from an earlier run can satisfy a check. OUT
+is opened once (O_DIRECTORY|O_NOFOLLOW) and every name in it is checked, read, made and deleted through that
+descriptor where the system allows (Linux and macOS; deleting so needs Python 3.11, before that, and on Windows, by
+path). It never follows a link and refuses (exit 2, deleting nothing) an OUT whose path holds a link, a mark that is
+a link, not a regular file, not yours, not a mark or swapped while it was read, a src or project the mark and owner
+file don't match, and anything it can't check. The mark is created with O_EXCL|O_NOFOLLOW and never written in
+place: a new record goes to a new file beside it under a random name, which then replaces it. Signals are held
+while it does this. If something fails after it cleared its folders, the message names what was cleared and says
+to delete what is left by hand.
 
 Each Blender or Godot run is stopped after $SPINDLE_GODOT_IMPORT_TIMEOUT seconds (default 600; terminate, 10 s, then
-kill), with the end of its log. On SIGTERM, SIGINT, SIGHUP or SIGQUIT (SIGBREAK on Windows) the running child is
-stopped too and the step exits 128 + the signal; a signal that arrives while a child is being started or stopped is
-held until that is done. On Linux each child also gets SIGKILL from the kernel if the step dies first
-(PR_SET_PDEATHSIG).
+kill), with the end of its log. On SIGTERM, SIGINT, SIGHUP or SIGQUIT (SIGBREAK where there is one) the running
+child is stopped too and the step exits 128 + the signal. Signals are held (a flag) while a child runs: the step
+polls the child and acts on a signal itself, stopping the child first, so a signal never cuts a stop short and never
+interrupts subprocess's own wait. SIGCHLD is set to its default (an ignored one, inherited from the caller,
+would hide the children's exit codes). On Linux each child also gets SIGKILL from the kernel if the step dies first
+(PR_SET_PDEATHSIG); if prctl fails, the child's log says so and it runs without that guard.
 
 Prints every failed check and exits 1 if there was one (or a tool failed or timed out), 2 when OUT can't be used.
 Uses only synthetic files the test writes.
@@ -37,11 +48,13 @@ Uses only synthetic files the test writes.
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import stat
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -51,21 +64,29 @@ import fixture  # noqa: E402
 import kz3_fixture  # noqa: E402
 import test_rc_hd_level  # noqa: E402
 
-# The folders the step makes in OUT, the only ones it ever deletes, and the mark that records them.
+# The folders the step makes in OUT, the only ones it ever deletes; the mark that records them; and the owner file
+# each holds, whose random nonce the mark records too.
 OWNED = ("src", "project")
 MARK = ".spindle-godot-import"
 MARK_TOOL = "spindle-godot-import"
+OWNER = ".spindle-owner"
 TIMEOUT = float(os.environ.get("SPINDLE_GODOT_IMPORT_TIMEOUT") or 600)
 GRACE = 10  # seconds between asking a child to end and killing it
 BLENDER_USER_VARS = ("BLENDER_USER_CONFIG", "BLENDER_USER_SCRIPTS", "BLENDER_USER_RESOURCES",
                      "BLENDER_USER_EXTENSIONS", "BLENDER_USER_DATAFILES")
 NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+# OUT is opened once and every name in it looked up through that descriptor where the system allows (Linux, macOS);
+# elsewhere (Windows) by path. Deleting through the descriptor needs Python 3.11's shutil.rmtree(dir_fd=...).
+USE_DIR_FD = bool(DIRECTORY) and {os.open, os.stat, os.mkdir, os.rename} <= os.supports_dir_fd
+RMTREE_DIR_FD = USE_DIR_FD and sys.version_info >= (3, 11) and shutil.rmtree.avoids_symlink_attacks
 
 
 class held:
-    """Stop signals: one exits the step at once (SystemExit 128 + the signal), except while a child is being
-    started or stopped; then it is held (a flag, not a blocked signal mask, which the child would inherit) and
-    acted on when that is done. Use `with held():` around a start or a stop."""
+    """Stop signals: one exits the step at once (SystemExit 128 + the signal), except while a child runs or OUT is
+    being claimed; then it is held (a flag, not a blocked signal mask, which the child would inherit) and acted on
+    when that is done (run() checks it while it waits). Use `with held():`."""
     pending = None
     exiting = False
     depth = 0
@@ -96,96 +117,201 @@ def on_signal(signum, frame):
 for _name in ("SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT", "SIGBREAK"):
     if hasattr(signal, _name):
         signal.signal(getattr(signal, _name), on_signal)
+if hasattr(signal, "SIGCHLD"):  # an ignored SIGCHLD, inherited from the caller, would hide the children's exit codes
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
 
 
-def refuse(text):
-    print(f"godot import: {text}; nothing was deleted", file=sys.stderr)
+def refuse(text, cleared=()):
+    if cleared:
+        print(f"godot import: {text}. This run had already cleared {', '.join(cleared)} in {out}: delete what is "
+              f"left of them and any {MARK}.*.new there by hand, or give a new folder", file=sys.stderr)
+    else:
+        print(f"godot import: {text}; nothing was deleted", file=sys.stderr)
     sys.exit(2)
 
 
-def read_mark(path):
-    """The record in an existing mark, after lstat shows a regular file of yours; it is opened with O_NOFOLLOW and
-    only read. Refuses anything else."""
-    st = os.lstat(path)
-    if not stat.S_ISREG(st.st_mode):
-        refuse(f"{path} is a link or not a regular file")
-    if hasattr(os, "getuid") and st.st_uid != os.getuid():
-        refuse(f"{path} belongs to another user")
+def at(name):
+    """The arguments that name OUT/name for an os call: relative to OUT's descriptor, or a path."""
+    return (name, {"dir_fd": OUT_FD}) if OUT_FD is not None else (os.path.join(out, name), {})
+
+
+def lstat_at(name, cleared=()):
+    """lstat of OUT/name, or None when there is none; any other error refuses."""
+    path, kw = at(name)
     try:
-        fd = os.open(path, os.O_RDONLY | NOFOLLOW)
+        return os.stat(path, follow_symlinks=False, **kw)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        refuse(f"can't check {os.path.join(out, name)} ({error})", cleared)
+
+
+def mine(st):
+    return not hasattr(os, "getuid") or st.st_uid == os.getuid()
+
+
+def read_mark():
+    """The mark's lstat and record. It is only read: opened with O_NOFOLLOW after lstat shows a regular file of
+    yours, and the opened file must be that very file (fstat). Refuses anything else."""
+    st = lstat_at(MARK)
+    if st is None:
+        refuse(f"{os.path.join(out, MARK)} vanished while it was checked")
+    if not stat.S_ISREG(st.st_mode):
+        refuse(f"{os.path.join(out, MARK)} is a link or not a regular file")
+    if not mine(st):
+        refuse(f"{os.path.join(out, MARK)} belongs to another user")
+    path, kw = at(MARK)
+    try:
+        fd = os.open(path, os.O_RDONLY | NOFOLLOW | NONBLOCK, **kw)
         with os.fdopen(fd, encoding="utf-8") as stream:
+            opened = os.fstat(stream.fileno())
+            if (opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino) or not stat.S_ISREG(opened.st_mode):
+                refuse(f"{os.path.join(out, MARK)} changed while it was read")
             record = json.load(stream)
     except (OSError, ValueError) as error:
-        refuse(f"{path} can't be read as this step's mark ({error})")
+        refuse(f"{os.path.join(out, MARK)} can't be read as this step's mark ({error})")
     if not isinstance(record, dict) or record.get("tool") != MARK_TOOL or not isinstance(record.get("made"), dict):
-        refuse(f"{path} is not this step's mark")
+        refuse(f"{os.path.join(out, MARK)} is not this step's mark")
     return st, record
 
 
-def write_new(path, record):
-    """Create path for the record with O_CREAT|O_EXCL|O_NOFOLLOW: never an existing file, never through a link."""
+def create(name, text, dir_fd=None, cleared=()):
+    """Create name (in dir_fd, else OUT) with O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW: never an existing file, never
+    through a link."""
+    path, kw = (name, {"dir_fd": dir_fd}) if dir_fd is not None else at(name)
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600, **kw)
     except OSError as error:
-        refuse(f"can't create {path} ({error})")
+        refuse(f"can't create {name} in {out} ({error})", cleared)
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        json.dump(record, stream)
-        stream.write("\n")
+        stream.write(text)
 
 
-def claim(out):
-    """Check what an earlier run left in out, delete only the folders it made, make them anew and record them."""
-    mark = os.path.join(out, MARK)
-    old = read_mark(mark) if os.path.lexists(mark) else None
-    made = old[1]["made"] if old else {}
-    for name in OWNED:
-        path = os.path.join(out, name)
-        if not os.path.lexists(path):
-            continue
-        st = os.lstat(path)
-        if not stat.S_ISDIR(st.st_mode):
-            refuse(f"{path} is a link or not a folder")
-        if made.get(name) != [st.st_dev, st.st_ino]:
-            refuse(f"{path} exists and this step did not make it (its mark doesn't name that folder); give an empty "
-                   "or new folder")
-    for name in OWNED:
-        path = os.path.join(out, name)
-        if os.path.lexists(path):
+def owned(name, entry):
+    """True when OUT/name is the very folder this step made: opened with O_DIRECTORY|O_NOFOLLOW, the open folder's
+    device and inode are the recorded ones, and its owner file, opened from that folder's descriptor with
+    O_NOFOLLOW|O_NONBLOCK, is a regular file of yours holding the recorded nonce. A reused inode alone can't pass.
+    (Windows, which can't open a folder: the same checks by path.)"""
+    if not (isinstance(entry, list) and len(entry) == 3 and isinstance(entry[2], str) and entry[2]):
+        return False
+    path, kw = at(name)
+    folder = None
+    try:
+        if USE_DIR_FD:
+            folder = os.open(path, os.O_RDONLY | DIRECTORY | NOFOLLOW, **kw)
+            st = os.fstat(folder)
+        else:  # Windows: a folder can't be opened; checked by path
+            st = os.lstat(path)
+        if not stat.S_ISDIR(st.st_mode) or [st.st_dev, st.st_ino] != entry[:2]:
+            return False
+        if USE_DIR_FD:
+            fd = os.open(OWNER, os.O_RDONLY | NOFOLLOW | NONBLOCK, dir_fd=folder)
+        else:
+            owner = os.path.join(path, OWNER)
+            if not stat.S_ISREG(os.lstat(owner).st_mode):
+                return False
+            fd = os.open(owner, os.O_RDONLY)
+        with os.fdopen(fd, encoding="utf-8") as stream:
+            nst = os.fstat(stream.fileno())
+            return stat.S_ISREG(nst.st_mode) and mine(nst) and stream.read(200).strip() == entry[2]
+    except (OSError, ValueError):
+        return False
+    finally:
+        if folder is not None:
+            os.close(folder)
+
+
+def make_owned(name, cleared):
+    """Make OUT/name with an owner file holding a fresh nonce; return its record [device, inode, nonce]."""
+    path, kw = at(name)
+    nonce = secrets.token_hex(16)
+    try:
+        os.mkdir(path, **kw)
+        if not USE_DIR_FD:  # Windows: a folder can't be opened; made and checked by path
+            create(os.path.join(name, OWNER), nonce + "\n", cleared=cleared)
+            st = os.lstat(path)
+            return [st.st_dev, st.st_ino, nonce]
+        folder = os.open(path, os.O_RDONLY | DIRECTORY | NOFOLLOW, **kw)
+    except OSError as error:
+        refuse(f"can't make {os.path.join(out, name)} ({error})", cleared)
+    try:
+        create(OWNER, nonce + "\n", dir_fd=folder, cleared=cleared)
+        st = os.fstat(folder)
+    finally:
+        os.close(folder)
+    return [st.st_dev, st.st_ino, nonce]
+
+
+def remove_owned(name):
+    if RMTREE_DIR_FD:
+        shutil.rmtree(name, dir_fd=OUT_FD)
+    else:
+        shutil.rmtree(os.path.join(out, name))
+
+
+def claim():
+    """Check what an earlier run left in OUT, delete only the folders it made (both device and inode and the owner
+    nonce must match the mark), make them anew and record them. Signals are held throughout."""
+    with held():
+        old = read_mark() if lstat_at(MARK) is not None else None
+        made = old[1]["made"] if old else {}
+        for name in OWNED:
+            st = lstat_at(name)
+            if st is None:
+                continue
+            if not stat.S_ISDIR(st.st_mode):
+                refuse(f"{os.path.join(out, name)} is a link or not a folder")
+            if not owned(name, made.get(name)):
+                refuse(f"{os.path.join(out, name)} exists and this step did not make it (its mark and owner file "
+                       "don't match that folder); give an empty or new folder")
+        cleared = []
+        for name in OWNED:
+            if lstat_at(name, cleared) is None:
+                continue
             try:
-                shutil.rmtree(path)
+                remove_owned(name)
             except OSError as error:
-                print(f"godot import: can't clear {path} ({error})", file=sys.stderr)
-                sys.exit(2)
-    record = {"tool": MARK_TOOL, "made": {}}
-    for name in OWNED:
-        path = os.path.join(out, name)
+                refuse(f"can't clear {os.path.join(out, name)} ({error})", cleared + [f"part of {name}"])
+            cleared.append(name)
+        record = {"tool": MARK_TOOL, "made": {name: make_owned(name, cleared) for name in OWNED}}
+        text = json.dumps(record) + "\n"
+        if old is None:
+            create(MARK, text, cleared=cleared)
+            return
+        new = f"{MARK}.{secrets.token_hex(8)}.new"
+        create(new, text, cleared=cleared)
+        st = lstat_at(MARK, cleared)
+        if st is None or not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (old[0].st_dev, old[0].st_ino):
+            refuse(f"{os.path.join(out, MARK)} changed while this step ran; the new record is in "
+                   f"{os.path.join(out, new)}", cleared)
         try:
-            os.mkdir(path)
+            if OUT_FD is not None:
+                os.rename(new, MARK, src_dir_fd=OUT_FD, dst_dir_fd=OUT_FD)
+            else:
+                os.replace(os.path.join(out, new), os.path.join(out, MARK))
         except OSError as error:
-            refuse(f"can't make {path} ({error})")
-        st = os.lstat(path)
-        record["made"][name] = [st.st_dev, st.st_ino]
-    if old is None:
-        write_new(mark, record)
-        return
-    new = os.path.join(out, f"{MARK}.{os.getpid()}.new")
-    write_new(new, record)
-    st = os.lstat(mark)
-    if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (old[0].st_dev, old[0].st_ino):
-        refuse(f"{mark} changed while this step ran; the new record is in {new}")
-    os.replace(new, mark)
+            refuse(f"can't record the mark ({error})", cleared)
 
 
 given = sys.argv[1]
 out = os.path.realpath(given)
 if os.path.abspath(given) != out:
-    refuse(f"{os.path.abspath(given)} has a link in its path (it is {out}); give the folder's real path")
-os.makedirs(out, exist_ok=True)
+    print(f"godot import: {os.path.abspath(given)} has a link in its path (it is {out}); give the folder's real "
+          "path; nothing was deleted", file=sys.stderr)
+    sys.exit(2)
+try:
+    os.makedirs(out, exist_ok=True)
+    OUT_FD = os.open(out, os.O_RDONLY | DIRECTORY | NOFOLLOW) if USE_DIR_FD else None
+except OSError as error:
+    print(f"godot import: can't open {out} as a folder ({error}); nothing was deleted", file=sys.stderr)
+    sys.exit(2)
 if os.path.realpath(out) != out:
     refuse(f"{out} became a link")
-claim(out)
+claim()
 src = os.path.join(out, "src")
 project = os.path.join(out, "project")
+logs = os.path.join(src, "logs")  # inside a folder this run made, so no log is ever written through a link
+os.makedirs(logs)
 blender = shutil.which("blender")
 godot = os.environ.get("SPINDLE_GODOT") or shutil.which("godot")
 if not blender or not godot:
@@ -210,7 +336,7 @@ def private_env(home):
 
 def die_with_step():
     """Linux: a preexec function that has the kernel SIGKILL the child when this step dies (PR_SET_PDEATHSIG), and
-    ends the child at once if the step is already gone. None elsewhere."""
+    ends the child at once if the step is already gone; if prctl fails it warns and goes on. None elsewhere."""
     if not sys.platform.startswith("linux"):
         return None
     try:
@@ -221,7 +347,8 @@ def die_with_step():
     step = os.getpid()
 
     def preexec():
-        prctl(1, int(signal.SIGKILL), 0, 0, 0)  # PR_SET_PDEATHSIG
+        if prctl(1, int(signal.SIGKILL), 0, 0, 0) != 0:  # PR_SET_PDEATHSIG
+            os.write(2, b"godot import: warning: PR_SET_PDEATHSIG failed; this child won't die with the step\n")
         if os.getppid() != step:
             os._exit(125)
     return preexec
@@ -245,8 +372,24 @@ def tail(log):
         return stream.read()[-2000:]
 
 
+def open_log(log):
+    """A log, opened with O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW; a link or anything but a regular file exits 2."""
+    try:
+        fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | NOFOLLOW | NONBLOCK, 0o644)
+    except OSError as error:
+        print(f"godot import: can't write the log {log} ({error})", file=sys.stderr)
+        sys.exit(2)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        print(f"godot import: the log {log} is not a regular file", file=sys.stderr)
+        sys.exit(2)
+    return os.fdopen(fd, "w", encoding="utf-8")
+
+
 def stop(proc):
     """Stop one child of this step: terminate, GRACE seconds, then kill. Call it with signals held."""
+    if proc.returncode is not None:
+        return
     if proc.poll() is None:
         proc.terminate()
         try:
@@ -257,24 +400,29 @@ def stop(proc):
 
 
 def run(cmd, log):
-    with open(log, "w", encoding="utf-8") as stream:
-        proc = None
+    """Run one tool into its log. Signals are held for the whole run and this loop acts on them itself: it polls the
+    child, and on a signal or the timeout it stops the child, then exits. So no signal ever raises inside
+    subprocess's own wait (one raised there can leave Popen's internal lock taken, and the stop's wait then hangs
+    for good), and there is no moment between the wait and the stop when the child is in nobody's charge."""
+    with open_log(log) as stream, held():
+        proc = subprocess.Popen(cmd, stdout=stream, stderr=subprocess.STDOUT, env=env, preexec_fn=die_with_step())
+        timed_out = False
         try:
-            with held():
-                proc = subprocess.Popen(cmd, stdout=stream, stderr=subprocess.STDOUT, env=env,
-                                        preexec_fn=die_with_step())
-            code = proc.wait(timeout=TIMEOUT)
-        except subprocess.TimeoutExpired:
-            with held():
-                stop(proc)
+            end = time.monotonic() + TIMEOUT
+            while proc.poll() is None and held.pending is None:
+                if time.monotonic() >= end:
+                    timed_out = True
+                    break
+                time.sleep(0.05)
+        finally:  # a signal, the timeout or anything else: never leave the child running
+            stop(proc)
+        if held.pending is not None:
+            exit_on(held.pending)
+        if timed_out:
             print(tail(log))
             sys.exit(f"godot import: {' '.join(cmd[:4])} ... timed out after {TIMEOUT:g} s and was stopped "
                      f"(log: {log})")
-        except BaseException:  # a stop signal (SystemExit) or anything else: never leave the child running
-            if proc is not None:
-                with held():
-                    stop(proc)
-            raise
+        code = proc.returncode
     if code:
         print(tail(log))
         sys.exit(f"godot import: {' '.join(cmd[:4])} ... exited {code} (log: {log})")
@@ -282,7 +430,7 @@ def run(cmd, log):
 
 def cli(name, *args):
     run([blender, "-b", "--factory-startup", "--python-exit-code", "1", "-P",
-         os.path.join(ROOT, "spindle", "core", "cli.py"), "--"] + list(args), os.path.join(out, f"{name}.log"))
+         os.path.join(ROOT, "spindle", "core", "cli.py"), "--"] + list(args), os.path.join(logs, f"{name}.log"))
 
 
 def import_problem(name):
@@ -348,11 +496,11 @@ with open(os.path.join(project, "project.godot"), "w", encoding="utf-8") as stre
     stream.write('config_version=5\n\n[application]\n\nconfig/name="spindle-import-check"\n')
 shutil.copy(os.path.join(HERE, "godot_check.gd"), os.path.join(project, "godot_check.gd"))
 scenes = ["core.glb", "timing.glb", "kz3.glb", "rc1.glb"]
-run([godot, "--headless", "--path", project, "--import"], os.path.join(out, "godot-import.log"))
+run([godot, "--headless", "--path", project, "--import"], os.path.join(logs, "godot-import.log"))
 for name in scenes:
     problem = import_problem(name)
     check(problem is None, f"Godot imported {name}: {problem}")
-log = os.path.join(out, "godot-check.log")
+log = os.path.join(logs, "godot-check.log")
 run([godot, "--headless", "--path", project, "--script", "res://godot_check.gd", "--"] + scenes, log)
 with open(log, encoding="utf-8", errors="replace") as stream:
     line = next((x for x in stream if x.startswith("SPINDLE_GODOT ")), None)
