@@ -181,7 +181,10 @@ synthetic scenes and imports them into a throwaway project with a headless Godot
 can't: that shared meshes stay one Mesh resource, that custom properties arrive as node metadata, that a skinned
 mesh keeps its skin and skeleton, that each clip lasts as long as its source keys at any frame rate, and that the
 colour sidecar sits beside the GLB. It checks clip lengths only: whether Godot's import keeps every intermediate key
-of a fast clip depends on the port's import settings and is checked on the Loom side.
+of a fast clip depends on the port's import settings and is checked on the Loom side. Blender and Godot run there
+with a private home and XDG folders inside the step's output folder, so your own Godot and Blender settings are never
+read or written; a reused output folder starts clean (the step deletes only the `src/` and `project/` folders it made
+there itself, never through a link), and an import Godot marks `valid=false` fails the check.
 
 | Path | Contents |
 |---|---|

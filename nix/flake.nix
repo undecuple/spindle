@@ -70,9 +70,9 @@
       checks = {
         # Schema, registry, tools, credits and inventory tests: no Blender needed. The whole tree is copied, so the
         # credits check sees every file's header and CREDITS.md; test_suites.py checks this flake's check names
-        # against the inventory.
+        # against the inventory. Godot is here for the one unit test that runs the real Godot, with decoy home folders.
         core = pkgs.runCommand "spindle-core-tests" {
-          nativeBuildInputs = [ pkgs.python3 pkgs.bash ];
+          nativeBuildInputs = [ pkgs.python3 pkgs.bash godot ];
           SPINDLE_FLAKE_CHECKS = builtins.toJSON (builtins.attrNames checks);
         } ''
           cp -r ${root}/. .
