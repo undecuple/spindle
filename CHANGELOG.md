@@ -21,6 +21,11 @@ All notable changes to Spindle are recorded here. The format follows
 - R&C Tools of Destruction: a Tie table whose rows are 0 bytes long is refused in one line, not with a
   ZeroDivisionError.
 
+### Tests
+- Every reader, the RTTI schema and scene files are read with damaged copies of the synthetic inputs, 300 of each from a
+  fixed seed: each must give a scene or a refusal in one line. `SPINDLE_DAMAGE_SEED` and `SPINDLE_DAMAGE_COUNT` try
+  others, or more.
+
 ## [0.1.1] - 2026-12-22
 
 A bug-fix release. Three failures now end with the exit code and the one-line message the README
