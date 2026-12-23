@@ -9,6 +9,8 @@ All notable changes to Spindle are recorded here. The format follows
 - Command line: a scene file that isn't readable JSON (not UTF-8, a number too long, nested too deep) and a scene with a
   list or an object where a face's vertex index or a track's bone name belongs are bad input, exit 2 in one line; they
   ended in a traceback and exit 1. A line break in a name no longer splits a scene's error message.
+- Killzone 3 archives: a size in a damaged header or block table is checked against the file before anything is read; it
+  could ask for up to 4 GB of memory. A manifest that names more files than the archive has is refused in one line.
 
 ## [0.1.1] - 2026-12-22
 

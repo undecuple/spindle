@@ -18,6 +18,7 @@ class Psarc:
         self.path = path
         self.f = open(path, "rb")
         try:
+            self.size = os.fstat(self.f.fileno()).st_size
             head = self.f.read(32)
             if len(head) != 32 or head[:4] != b"PSAR":
                 raise FormatError(f"{path}: not a PSARC archive")
@@ -30,9 +31,9 @@ class Psarc:
                 raise FormatError(f"{path}: compression {self.comp!r} is not supported (zlib only)")
             if entry_size != 30 or not 0 < count < 1_000_000 or toc_len < 32 + count * 30 or self.block_size < 2:
                 raise FormatError(f"{path}: unexpected PSARC table of contents")
-            toc = self.f.read(toc_len - 32)
-            if len(toc) != toc_len - 32:
+            if toc_len > self.size:  # before the read, which allocates all it asks for: up to 4 GB
                 raise FormatError(f"{path}: the table of contents runs past the end")
+            toc = self.f.read(toc_len - 32)
             self.entries = []
             for i in range(count):
                 e = toc[i * 30:(i + 1) * 30]
@@ -55,6 +56,8 @@ class Psarc:
         self.f.close()
 
     def read(self, index):
+        if index >= len(self.entries):
+            raise FormatError(f"{self.path}: the manifest names more files than the archive has")
         block, size, offset = self.entries[index]
         out = bytearray()
         self.f.seek(offset)
@@ -62,10 +65,11 @@ class Psarc:
             if block >= len(self.blocks):
                 raise FormatError(f"{self.path}: entry {index} runs past the block table")
             stored = self.blocks[block] or self.block_size
+            offset += stored
+            if offset > self.size:  # before the read, as for the table of contents
+                raise FormatError(f"{self.path}: entry {index} runs past the end of the archive")
             data = self.f.read(stored)
             want = min(self.block_size, size - len(out))
-            if len(data) != stored:
-                raise FormatError(f"{self.path}: entry {index} runs past the end of the archive")
             if stored == want:
                 out += data
             else:

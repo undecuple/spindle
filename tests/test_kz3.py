@@ -7,6 +7,7 @@ import os
 import struct
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from contextlib import redirect_stdout
 
@@ -16,7 +17,7 @@ sys.path.insert(0, HERE)
 import kz3_fixture as fx  # noqa: E402
 from spindle.core import registry, schema  # noqa: E402
 from spindle.formats import kz3  # noqa: E402
-from spindle.formats.kz3 import geometry, rttibin, textures  # noqa: E402
+from spindle.formats.kz3 import geometry, rttibin, sources, textures  # noqa: E402
 
 
 def quiet(fn, *args):
@@ -206,6 +207,33 @@ class StrictTest(Kz3Case):
         struct.pack_into(">I", data, start + len(table) - 4, core.ids[-1][1] + 1)
         self.rewrite("level.core", bytes(data))
         self.fails("stored length")
+
+    def test_damaged_archive_sizes(self):
+        # A size that is far too large is refused before it is read: a read allocates what it asks for, up to 4 GB.
+        path = os.path.join(self.data, "level.psarc")
+        with open(path, "rb") as f:
+            data = bytearray(f.read())
+        struct.pack_into(">I", data, 12, 64 << 20)
+        self.rewrite("level.psarc", bytes(data))
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        self.fails("the table of contents runs past the end", path=path, entry="level.core")
+        self.assertLess(tracemalloc.get_traced_memory()[1], 16 << 20)
+        fx.write(self.data)
+        archive = sources.Psarc(path)
+        self.addCleanup(archive.close)
+        archive.block_size = 64 << 20              # a stored size of 0 means a whole block
+        archive.blocks = [0] * len(archive.blocks)
+        tracemalloc.reset_peak()
+        with self.assertRaisesRegex(rttibin.FormatError, "runs past the end of the archive"):
+            archive.read(1)
+        self.assertLess(tracemalloc.get_traced_memory()[1], 16 << 20)
+
+    def test_manifest_names_a_file_the_archive_lacks(self):
+        path = os.path.join(self.data, "level.psarc")
+        with open(path, "wb") as f:
+            f.write(fx.psarc({"a.core\nlevel.core": b"x"}))    # two names for one entry
+        self.fails("the manifest names more files than the archive has", path=path, entry="level.core")
 
     def test_unknown_class(self):
         rtti = fx.schema()
