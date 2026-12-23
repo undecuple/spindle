@@ -125,8 +125,9 @@ def register_readers(registry):
 
 A plain string instead of an `Option` declares an optional text option with that help. Before `read` runs, the core
 refuses unknown option names, missing required options and values outside the choices, with one message naming
-each. Values reach `read` as the strings given. A `ValueError` from `read` (a malformed input, an option value the
-reader cannot use) is reported as the reader's refusal: exit 2 on the command line, an error report in Blender.
+each. Values reach `read` as the strings given; an empty one counts as not given and is left out. A `ValueError` from
+`read` (a malformed input, an option value the reader cannot use) is reported as the reader's refusal: exit 2 on the
+command line, an error report in Blender.
 
 **Inputs.** A reader that opens more than the input itself declares it, for the batch runner's conversion cache, with
 `inputs=` on its `Reader`: a function `inputs(path, options)` returning `Inputs(source, files)`.

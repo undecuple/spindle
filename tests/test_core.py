@@ -280,6 +280,8 @@ class RegistryTest(unittest.TestCase):
         env = {}
         good = {"game": "RC1", "rtti": "r.json"}
         self.assertEqual(registry.check_options(reader, "a.lvl", good, env), good)
+        # An empty value counts as not given, so the reader doesn't see it either.
+        self.assertEqual(registry.check_options(reader, "a.lvl", {**good, "level": ""}, env), good)
         self.assertEqual(registry.option_problems(reader, "a.lvl", {"game": "tods"}, {"DEMO_RTTI": "r"}), [])
         cases = [
             ({"rtti": "r.json"}, "a.lvl", ["needs option game: one of rc1, tods"]),
