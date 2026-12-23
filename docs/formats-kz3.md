@@ -105,8 +105,10 @@ tools, read-only; only counts are kept here).
 The reader never guesses.
 - A payload that disagrees with its own header raises `FormatError`. So do a stored object length that does not
   match, bytes left over, or an index outside its array. The CLI reports it in one line and exits with 2.
-- So do an archive whose sizes run past its end, and an RTTI schema of the wrong shape, without a member the level needs
-  or with a member of a type the reader can't use. Only the classes and types a level uses are checked.
+- So do an archive whose sizes run past its end, a compressed archive block that doesn't unpack to its exact length, and
+  an RTTI schema of the wrong shape, without a member the level needs or with a member of a type the reader can't use.
+  Only the classes and types a level uses are checked. A block stored uncompressed carries no checksum, so damage
+  inside one can't be seen here.
 - A missing `rtti` (and no `SPINDLE_KZ3_RTTI`), a `.psarc` input without `entry`, an unknown option or an
   `occluders` value other than `0` or `1` is refused before anything is read, with exit 2.
 - Anything not read yet is left out and counted on the root object. That covers skinned meshes, texture formats
