@@ -84,9 +84,41 @@ class Schema:
                 raise FormatError(f"RTTI schema {source}: {error}") from None
         if not isinstance(data, dict) or not isinstance(data.get("classes"), list):
             raise FormatError("RTTI schema: expected an object with a 'classes' list")
+        for i, c in enumerate(data["classes"]):
+            if not isinstance(c, dict) or not isinstance(c.get("name"), str):
+                raise FormatError(f"RTTI schema: classes[{i}]: expected an object with a name")
         self.classes = {c["name"]: c for c in data["classes"]}
         self.types = data.get("types", {})
-        self._chain, self._fields = {}, {}
+        if not isinstance(self.types, dict):
+            raise FormatError("RTTI schema: expected 'types' to be an object")
+        self._checked, self._chain, self._fields = set(), {}, {}
+
+    def cls(self, name):
+        """A class of the schema, its shape checked on first use: a schema has about 2,000 classes, a level uses few."""
+        c = self.classes[name]
+        if name not in self._checked:
+            bases, words, members = c.get("bases"), c.get("base_words", []), c.get("members")
+            if not (isinstance(bases, list) and all(isinstance(b, str) for b in bases)
+                    and isinstance(words, list) and all(isinstance(w, list) and len(w) == 2 and isinstance(w[0], str)
+                                                        and isinstance(w[1], int) for w in words)
+                    and isinstance(members, list) and all(isinstance(m, dict) and isinstance(m.get("name"), str)
+                                                          and isinstance(m.get("type"), str)
+                                                          and isinstance(m.get("flags"), int) for m in members)
+                    and isinstance(c.get("size"), (int, type(None)))):
+                raise FormatError(f"RTTI schema: class {name!r}: its bases, base_words, members or size are not what "
+                                  "the schema format says")
+            self._checked.add(name)
+        return c
+
+    def type(self, name):
+        """A type of the schema that is not a class, its shape checked, or None."""
+        info = self.types.get(name)
+        if not info:
+            return None
+        if (not isinstance(info, dict) or not isinstance(info.get("size"), (int, type(None)))
+                or not isinstance(info.get("values"), (dict, type(None)))):
+            raise FormatError(f"RTTI schema: type {name!r}: expected an object with a size and values")
+        return info
 
     def chain(self, name):
         """Every class in the base graph, bases first (cycles in a few base graphs are cut)."""
@@ -95,7 +127,7 @@ class Schema:
 
             def walk(n):
                 visiting.add(n)
-                for b in self.classes[n]["bases"]:
+                for b in self.cls(n)["bases"]:
                     if b in self.classes and b not in seen and b not in visiting:
                         walk(b)
                 if n not in seen:
@@ -110,9 +142,9 @@ class Schema:
         """The serialised class chain: the first base always, a further base only when its base-list word is a
         small non-zero subobject offset."""
         seen = seen if seen is not None else []
-        c = self.classes.get(name)
-        if c is None or name in seen:
+        if name not in self.classes or name in seen:
             return seen
+        c = self.cls(name)
         words = {b: w for b, w in c.get("base_words", [])}
         for i, b in enumerate(c["bases"]):
             if b in self.classes and (i == 0 or 0 < words.get(b, 0) < 0x1000):
@@ -125,7 +157,7 @@ class Schema:
         if name not in self._fields:
             if name not in self.classes:
                 raise FormatError(f"class {name!r} is not in the RTTI schema")
-            self._fields[name] = [(k, m) for k in self.primary(name) for m in self.classes[k]["members"]]
+            self._fields[name] = [(k, m) for k in self.primary(name) for m in self.cls(k)["members"]]
         return self._fields[name]
 
 
@@ -315,7 +347,7 @@ class Core:
                             self.alloc_i += 1
                         out[m["name"]] = bytes(self.r.raw(n))
                         continue
-                    esz = struct.calcsize(PRIMS[et]) if et in PRIMS else self.s.classes.get(et, {}).get("size", 0)
+                    esz = struct.calcsize(PRIMS[et]) if et in PRIMS else self.s.cls(et).get("size") if et in self.s.classes else 0
                     if (et != "LightProbe" and self.alloc_i < len(self.cur_allocs) and esz
                             and self.cur_allocs[self.alloc_i][0] % esz == 0):
                         n = self.cur_allocs[self.alloc_i][0]
@@ -361,14 +393,16 @@ class Core:
             return items[idx]
         if t in PRIMS:
             return r.unpack(PRIMS[t])
-        info = self.s.types.get(t)
+        info = self.s.type(t)
         if info and str(info.get("kind", "")).startswith("0x0404"):
             width = {1: ">B", 2: ">H", 4: ">I"}.get(info.get("size"))
             if width is None:
-                raise FormatError(f"enum {t} has an unexpected size")
+                raise FormatError(f"enum {t!r} has an unexpected size")
             v = r.unpack(width)
             return f"{(info.get('values') or {}).get(str(v), '?')} ({v})"
         if info and str(info.get("kind", "")).startswith("0x01"):
+            if info.get("size") is None or info["size"] < 0:
+                raise FormatError(f"type {t!r} has no size in the RTTI schema")
             return bytes(r.raw(info["size"])).hex()
         if t == "Pose":
             res = {}
@@ -387,7 +421,7 @@ class Core:
             sub = {}
             self.decode_fields(t, sub)
             return sub
-        raise FormatError(f"unknown type {t}")
+        raise FormatError(f"unknown type {t!r}")
 
 
 def enum_number(value):
@@ -411,5 +445,8 @@ def reference_key(object_id):
 
 def decode(data, schema):
     core = Core(data, schema)
-    core.decode()
+    try:
+        core.decode()
+    except RecursionError:
+        raise FormatError("the RTTI schema's classes nest too deep; one may hold itself") from None
     return core

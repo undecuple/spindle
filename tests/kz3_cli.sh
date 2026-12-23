@@ -39,4 +39,6 @@ refused() {  # refused NAME TEXT ARGS...: the CLI must exit with 2 and one line 
 }
 printf '\377\376{' >"$out/utf16.json"
 refused utf16 "not a scene file" scene "$out/utf16.json" "$out/bad.glb"
-echo "kz3 cli: 5 checks passed (readers, core files, archive, bad input and a damaged scene file exit 2)"
+sed 's/"members"/"member"/g' "$game/rtti.json" >"$out/damaged-rtti.json"
+refused schema "RTTI schema" read kz3.level "$game/level.core" "$out/bad.glb" --option rtti="$out/damaged-rtti.json"
+echo "kz3 cli: 6 checks passed (readers, core files, archive, bad input and a damaged scene file or schema exit 2)"

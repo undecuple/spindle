@@ -11,6 +11,9 @@ All notable changes to Spindle are recorded here. The format follows
   ended in a traceback and exit 1. A line break in a name no longer splits a scene's error message.
 - Killzone 3 archives: a size in a damaged header or block table is checked against the file before anything is read; it
   could ask for up to 4 GB of memory. A manifest that names more files than the archive has is refused in one line.
+- Killzone 3 RTTI schema: a schema file of the wrong shape, one that lacks a member the level needs and one that gives a
+  member a type the reader can't use are refused in one line that says what is wrong, exit 2; they ended in a traceback
+  and exit 1. Only the classes and types a level uses are checked.
 
 ## [0.1.1] - 2026-12-22
 
