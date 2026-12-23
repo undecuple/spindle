@@ -9,6 +9,7 @@ import sys
 import tempfile
 import tracemalloc
 import unittest
+import zlib
 from contextlib import redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -229,6 +230,73 @@ class StrictTest(Kz3Case):
             archive.read(1)
         self.assertLess(tracemalloc.get_traced_memory()[1], 16 << 20)
 
+    def archive(self, blocks, rows):
+        """An open archive of these stored blocks, 64 bytes each unpacked, and entries: rows of (first block, size)."""
+        names = "\n".join(str(i) for i in range(len(rows))).encode()
+        blocks, rows = [names] + blocks, [(0, len(names))] + [(first + 1, size) for first, size in rows]
+        start = 32 + 30 * len(rows) + len(blocks)
+        data = struct.pack(">4sHH4sIIIII", b"PSAR", 1, 4, b"zlib", start, 30, len(rows), 64, 1)
+        for first, size in rows:
+            data += bytes(16) + struct.pack(">I", first) + size.to_bytes(5, "big")
+            data += (start + sum(map(len, blocks[:first]))).to_bytes(5, "big")
+        table = bytes(len(b) if len(b) != 64 else 0 for b in blocks)
+        self.rewrite("blocks.psarc", data + table + b"".join(blocks))
+        archive = sources.Psarc(os.path.join(self.data, "blocks.psarc"))
+        self.addCleanup(archive.close)
+        return archive
+
+    def test_damaged_archive_block(self):
+        # A compressed block that doesn't unpack is damage. Its raw bytes were once taken as the data, so a damaged
+        # .corestream gave a wrong texture or mesh without a word.
+        path = os.path.join(self.data, "level.psarc")
+        with open(path, "rb") as f:
+            good = f.read()
+        whole = sources.Psarc(path)
+        whole.close()
+        damaged = 0
+        for index in range(1, len(whole.entries)):
+            block, left, at = whole.entries[index]
+            while left > 0:
+                stored, want = whole.blocks[block] or whole.block_size, min(whole.block_size, left)
+                if stored != want:
+                    data = bytearray(good)
+                    data[at + stored // 2] ^= 0x10
+                    self.rewrite("level.psarc", bytes(data))
+                    with self.subTest(entry=whole.names[index], block=block):
+                        self.fails("damaged block", path=path, entry="level.core", shared="shared.core")
+                    damaged += whole.names[index].endswith("stream")
+                block, left, at = block + 1, left - want, at + stored
+        self.assertGreater(damaged, 0)
+
+    def test_archive_block_of_the_wrong_length(self):
+        for name, block in (("short", zlib.compress(bytes(40))), ("long", zlib.compress(bytes(80))),
+                            ("very long", zlib.compress(bytes(1 << 17))), ("cut", zlib.compress(bytes(64))[:-1]),
+                            ("raw, but too short", bytes(40))):
+            with self.subTest(name):
+                self.assertLess(len(block), 256)
+                archive = self.archive([block], [(0, 64)])
+                tracemalloc.start()
+                self.addCleanup(tracemalloc.stop)
+                with self.assertRaisesRegex(rttibin.FormatError, "entry 1: damaged block"):
+                    archive.read(1)
+                self.assertLess(tracemalloc.get_traced_memory()[1], 1 << 16)    # unpacked no further than needed
+                tracemalloc.stop()
+
+    def test_entries_that_share_blocks(self):
+        # Archives store equal data once: two entries name the same blocks, or one a run inside the other's.
+        parts = [bytes([n]) * 64 for n in range(4)] + [b"tail"]
+        blocks = [zlib.compress(p) for p in parts[:3]] + parts[3:]
+        whole = b"".join(parts)
+        rows = [(0, len(whole)), (0, len(whole)), (1, 128), (3, len(whole) - 192)]
+        archive = self.archive(blocks, rows)
+        self.assertEqual([archive.read(i) for i in (1, 2, 3, 4)], [whole, whole, whole[64:192], whole[192:]])
+        blocks[2] = blocks[2][:-1] + bytes([blocks[2][-1] ^ 1])      # one block of three entries, not of the fourth
+        archive = self.archive(blocks, rows)
+        for index in (1, 2, 3):
+            with self.assertRaisesRegex(rttibin.FormatError, f"entry {index}: damaged block"):
+                archive.read(index)
+        self.assertEqual(archive.read(4), whole[192:])
+
     def test_manifest_names_a_file_the_archive_lacks(self):
         path = os.path.join(self.data, "level.psarc")
         with open(path, "wb") as f:
@@ -282,7 +350,8 @@ class StrictTest(Kz3Case):
             ("bases: a list in it", lambda r: cls(r).update(bases=[[]]), "class 'FVector3'"),
             ("base_words: null", lambda r: cls(r).update(base_words=None), "class 'FVector3'"),
             ("base_words: not pairs", lambda r: cls(r).update(base_words=[1]), "class 'FVector3'"),
-            ("base_words: a text offset", lambda r: cls(r).update(base_words=[["RTTIObject", "8"]]), "class 'FVector3'"),
+            ("base_words: a text offset",
+             lambda r: cls(r).update(base_words=[["RTTIObject", "8"]]), "class 'FVector3'"),
             ("members: missing", lambda r: cls(r).pop("members"), "class 'FVector3'"),
             ("members: null", lambda r: cls(r).update(members=None), "class 'FVector3'"),
             ("member: a text", lambda r: cls(r)["members"].append("W"), "class 'FVector3'"),
@@ -295,11 +364,13 @@ class StrictTest(Kz3Case):
             ("type size: a list", lambda r: r["types"]["ECull"].update(size=[1]), "type 'ECull'"),
             ("type values: a list", lambda r: r["types"]["ECull"].update(values=[1]), "type 'ECull'"),
             ("raw type without a size", lambda r: r["types"].update(ECull={"kind": "0x01"}), "type 'ECull'"),
-            ("raw type of a negative size", lambda r: r["types"].update(ECull={"kind": "0x01", "size": -1}), "type 'ECull'"),
+            ("raw type of a negative size",
+             lambda r: r["types"].update(ECull={"kind": "0x01", "size": -1}), "type 'ECull'"),
             ("enum of a wrong size over two lines", lambda r: (member(r).update(type="a\nb"), r["types"].update(
                 {"a\nb": {"kind": "0x0404", "size": 3}})), "unexpected size"),
             ("unknown type over two lines", lambda r: member(r).update(type="a\nb"), "unknown type"),
-            ("a class inside itself", lambda r: cls(r)["members"].insert(0, {"name": "Self", "type": "FVector3", "flags": 0}),
+            ("a class inside itself",
+             lambda r: cls(r)["members"].insert(0, {"name": "Self", "type": "FVector3", "flags": 0}),
              "nest"),
         ]
         for name, damage, expect in cases:

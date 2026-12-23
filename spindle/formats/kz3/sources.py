@@ -70,17 +70,18 @@ class Psarc:
                 raise FormatError(f"{self.path}: entry {index} runs past the end of the archive")
             data = self.f.read(stored)
             want = min(self.block_size, size - len(out))
-            if stored == want:
-                out += data
-            else:
+            if stored != want:  # compressed; a block stored as it is has exactly the length wanted
+                unpack = zlib.decompressobj()
                 try:
-                    out += zlib.decompress(data)
-                except zlib.error:
-                    out += data  # some writers store raw blocks shorter than the block size
+                    data = unpack.decompress(data, want + 1)
+                except zlib.error as error:
+                    raise FormatError(f"{self.path}: entry {index}: damaged block {block}: {error}") from None
+                if not unpack.eof or len(data) != want:
+                    raise FormatError(f"{self.path}: entry {index}: damaged block {block}: it doesn't hold {want} "
+                                      "bytes")
+            out += data
             block += 1
-        if len(out) < size:
-            raise FormatError(f"{self.path}: entry {index} is short")
-        return bytes(out[:size])
+        return bytes(out)
 
     def find(self, name):
         """The index of an entry by its path (case-insensitive, with or without the leading folder)."""

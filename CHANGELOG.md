@@ -9,6 +9,8 @@ All notable changes to Spindle are recorded here. The format follows
 - Command line: a scene file that isn't readable JSON (not UTF-8, a number too long, nested too deep) and a scene with a
   list or an object where a face's vertex index or a track's bone name belongs are bad input, exit 2 in one line; they
   ended in a traceback and exit 1. A line break in a name no longer splits a scene's error message.
+- Killzone 3 archives: a damaged compressed block is refused in one line, exit 2. Its raw bytes were taken as the data, so
+  damage in a level's streamed meshes and textures was imported without a word.
 - Killzone 3 archives: a size in a damaged header or block table is checked against the file before anything is read; it
   could ask for up to 4 GB of memory. A manifest that names more files than the archive has is refused in one line.
 - Killzone 3 RTTI schema: a schema file of the wrong shape, one that lacks a member the level needs and one that gives a
