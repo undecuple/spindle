@@ -1,5 +1,4 @@
 """Add-on preferences and menu operators. Registered from the package's register()."""
-import json
 import os
 import textwrap
 
@@ -38,8 +37,7 @@ class SPINDLE_OT_import_scene(bpy.types.Operator, ImportHelper):
 
     def execute(self, context):
         try:
-            with open(self.filepath, encoding="utf-8") as stream:
-                build.build(json.load(stream), os.path.dirname(self.filepath))
+            build.build(schema.load(self.filepath), os.path.dirname(self.filepath))
         except (OSError, ValueError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}

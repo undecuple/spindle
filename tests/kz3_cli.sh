@@ -27,4 +27,16 @@ if [[ $code != 2 ]] || ! grep -q "needs option rtti" "$out/bad.log"; then
   echo "FAIL: a read without the RTTI schema exited with $code, expected 2"
   exit 1
 fi
-echo "kz3 cli: 4 checks passed (readers, core files, archive, bad input exits 2)"
+refused() {  # refused NAME TEXT ARGS...: the CLI must exit with 2 and one line with TEXT, without a traceback
+  local name=$1 text=$2 code=0
+  shift 2
+  "${cli[@]}" "$@" >"$out/$name.log" 2>&1 || code=$?
+  if [[ $code != 2 ]] || ! grep -q "^spindle: .*$text" "$out/$name.log" || grep -q Traceback "$out/$name.log"; then
+    tail -5 "$out/$name.log"
+    echo "FAIL: $name exited with $code, expected 2 and one line with '$text'"
+    exit 1
+  fi
+}
+printf '\377\376{' >"$out/utf16.json"
+refused utf16 "not a scene file" scene "$out/utf16.json" "$out/bad.glb"
+echo "kz3 cli: 5 checks passed (readers, core files, archive, bad input and a damaged scene file exit 2)"
