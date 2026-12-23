@@ -14,6 +14,8 @@ All notable changes to Spindle are recorded here. The format follows
 - Killzone 3 RTTI schema: a schema file of the wrong shape, one that lacks a member the level needs and one that gives a
   member a type the reader can't use are refused in one line that says what is wrong, exit 2; they ended in a traceback
   and exit 1. Only the classes and types a level uses are checked.
+- R&C Tools of Destruction: a Tie table whose rows are 0 bytes long is refused in one line, not with a
+  ZeroDivisionError.
 
 ## [0.1.1] - 2026-12-22
 

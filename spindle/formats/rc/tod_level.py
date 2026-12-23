@@ -279,6 +279,8 @@ class TodLevel:
         """Add a Tie's lightmap UVs (second UV layer) and UV animations to its built mesh or its properties."""
         base, end, parts = self.tie_parts(uid)
         section = self.main.sections.get(0x3400)
+        if section and not section[2]:
+            raise ValueError("Tie table (section 3400) has rows of 0 bytes")
         tie_class = (uid - section[0]) // section[2] if section else None
         vbase, _, vsize = self.level.vertices.section(0x9000)
         layer, used, rejected, animated = [], [], [], []
