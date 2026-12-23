@@ -235,6 +235,95 @@ class StrictTest(Kz3Case):
             f.write(fx.psarc({"a.core\nlevel.core": b"x"}))    # two names for one entry
         self.fails("the manifest names more files than the archive has", path=path, entry="level.core")
 
+    def test_schema_without_a_member_the_level_needs(self):
+        rtti = fx.schema()
+        effect = next(c for c in rtti["classes"] if c["name"] == "PrimitiveResource")
+        for member in effect["members"]:
+            if member["name"] == "StartIndex":
+                member["name"] = "Start"
+        with open(self.rtti, "w") as out:
+            json.dump(rtti, out)
+        self.fails("no member 'StartIndex'")
+
+    def test_schema_with_a_member_of_another_type(self):
+        # A type the schema knows, in the wrong place: the core decodes, or not, but the read never ends in a traceback.
+        types = ("float", "int", "uint8", "String", "FVector3", "ECull", "Texture*", "FVector3[]")
+        shared, wrong = os.path.join(self.data, "shared.core"), 0
+        for c, cls in enumerate(fx.schema()["classes"]):
+            for m, member in enumerate(cls["members"]):
+                for name in types:
+                    rtti = fx.schema()
+                    rtti["classes"][c]["members"][m]["type"] = name
+                    with open(self.rtti, "w") as out:
+                        json.dump(rtti, out)
+                    try:
+                        quiet(kz3.read_level, self.core, {"rtti": self.rtti, "shared": shared})
+                    except schema.SchemaError as error:
+                        self.assertNotIn("\n", str(error))
+                        wrong += "has another type" in str(error)
+                    except Exception as error:
+                        raise AssertionError(f"{cls['name']}.{member['name']} as {name}: {error!r}") from error
+        self.assertGreater(wrong, 0)
+
+    def test_damaged_schema(self):
+        # The schema is a file like any other: a wrong shape is refused in one line, not a KeyError or a TypeError.
+        def cls(rtti, name="FVector3"):
+            return next(c for c in rtti["classes"] if c["name"] == name)
+
+        def member(rtti):
+            return cls(rtti)["members"][0]
+        cases = [
+            ("classes: a number", lambda r: r["classes"].append(7), "classes[27]"),
+            ("class: no name", lambda r: r["classes"][0].pop("name"), "classes[0]"),
+            ("class: a list as name", lambda r: r["classes"][0].update(name=[]), "classes[0]"),
+            ("types: a list", lambda r: r.update(types=[1]), "'types'"),
+            ("bases: missing", lambda r: cls(r).pop("bases"), "class 'FVector3'"),
+            ("bases: a number", lambda r: cls(r).update(bases=3), "class 'FVector3'"),
+            ("bases: a list in it", lambda r: cls(r).update(bases=[[]]), "class 'FVector3'"),
+            ("base_words: null", lambda r: cls(r).update(base_words=None), "class 'FVector3'"),
+            ("base_words: not pairs", lambda r: cls(r).update(base_words=[1]), "class 'FVector3'"),
+            ("base_words: a text offset", lambda r: cls(r).update(base_words=[["RTTIObject", "8"]]), "class 'FVector3'"),
+            ("members: missing", lambda r: cls(r).pop("members"), "class 'FVector3'"),
+            ("members: null", lambda r: cls(r).update(members=None), "class 'FVector3'"),
+            ("member: a text", lambda r: cls(r)["members"].append("W"), "class 'FVector3'"),
+            ("member: no type", lambda r: member(r).pop("type"), "class 'FVector3'"),
+            ("member: a number as type", lambda r: member(r).update(type=4), "class 'FVector3'"),
+            ("member: a list as name", lambda r: member(r).update(name=[]), "class 'FVector3'"),
+            ("member: a text as flags", lambda r: member(r).update(flags="0"), "class 'FVector3'"),
+            ("class size: a text", lambda r: cls(r).update(size="12"), "class 'FVector3'"),
+            ("type: a list", lambda r: r["types"].update(ECull=[1]), "type 'ECull'"),
+            ("type size: a list", lambda r: r["types"]["ECull"].update(size=[1]), "type 'ECull'"),
+            ("type values: a list", lambda r: r["types"]["ECull"].update(values=[1]), "type 'ECull'"),
+            ("raw type without a size", lambda r: r["types"].update(ECull={"kind": "0x01"}), "type 'ECull'"),
+            ("raw type of a negative size", lambda r: r["types"].update(ECull={"kind": "0x01", "size": -1}), "type 'ECull'"),
+            ("enum of a wrong size over two lines", lambda r: (member(r).update(type="a\nb"), r["types"].update(
+                {"a\nb": {"kind": "0x0404", "size": 3}})), "unexpected size"),
+            ("unknown type over two lines", lambda r: member(r).update(type="a\nb"), "unknown type"),
+            ("a class inside itself", lambda r: cls(r)["members"].insert(0, {"name": "Self", "type": "FVector3", "flags": 0}),
+             "nest"),
+        ]
+        for name, damage, expect in cases:
+            with self.subTest(name):
+                rtti = fx.schema()
+                damage(rtti)
+                with open(self.rtti, "w") as out:
+                    json.dump(rtti, out)
+                with self.assertRaises(rttibin.FormatError) as caught:
+                    self.read()
+                self.assertIn(expect, str(caught.exception))
+                self.assertNotIn("\n", str(caught.exception))
+
+    def test_unused_schema_entries_are_not_checked(self):
+        # A real schema has about 2,000 classes; only what the level uses has to be right.
+        want = self.read()
+        rtti = fx.schema()
+        rtti["classes"].append({"name": "Unused", "bases": 3, "members": None})
+        rtti["types"]["EUnused"] = [1]
+        next(c for c in rtti["classes"] if c["name"] == "FVector3")["size"] = None
+        with open(self.rtti, "w") as out:
+            json.dump(rtti, out)
+        self.assertEqual(self.read(textures=os.path.join(self.out, "textures"))["meshes"], want["meshes"])
+
     def test_unknown_class(self):
         rtti = fx.schema()
         rtti["classes"] = [c for c in rtti["classes"] if c["name"] != "LodMeshResource"]

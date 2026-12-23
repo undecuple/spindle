@@ -58,8 +58,15 @@ def read_level(path, options):
             files.append(_level.LoadedFile(f"f{k}", label, core, lambda n=name: source.stream(n)))
         stem = os.path.basename(files[0].name)
         stem = stem[:-5] if stem.lower().endswith(".core") else stem
-        level = _level.Level(files, texture_dir, options.get("occluders", "0") == "1")
-        scene = level.build(stem)
+        try:
+            level = _level.Level(files, texture_dir, options.get("occluders", "0") == "1")
+            scene = level.build(stem)
+        except KeyError as error:
+            raise FormatError(f"{files[0].name}: an object has no member {error}; the RTTI schema doesn't fit this "
+                              "level") from None
+        except (TypeError, AttributeError) as error:  # a member declared with another type decodes to another value
+            raise FormatError(f"{files[0].name}: a member of an object has another type than the reader expects "
+                              f"({error}); the RTTI schema doesn't fit this level") from error
         # Streams are read lazily: keep the source open until the scene is built.
         summary = ", ".join(f"{k} {v}" for k, v in sorted(level.counts.items()))
         print(f"kz3.level: {stem}: {summary}")
