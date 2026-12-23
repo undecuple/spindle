@@ -1,6 +1,7 @@
 """Pure-Python tests of the neutral schema and the reader registry. Run: python3 -m unittest discover -s tests"""
 import ast
 import copy
+import json
 import os
 import re
 import sys
@@ -22,6 +23,25 @@ class SchemaTest(unittest.TestCase):
     def test_fixture_is_valid(self):
         self.assertIs(schema.validate(self.scene), self.scene)
 
+    def test_load(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "scene.json")
+            with open(path, "w", encoding="utf-8") as stream:
+                json.dump(self.scene, stream)
+            self.assertEqual(schema.load(path), self.scene)
+            # Not JSON, cut off, not UTF-8, a number Python refuses to convert, and nesting past the parser's limit.
+            for name, data in (("text", b"scene"), ("cut", b'{"schema": '), ("empty", b""), ("utf-16", b"\xff\xfe{\0"),
+                               ("number", b'{"version": ' + b"9" * 5000 + b"}"), ("nested", b"[" * 200000)):
+                with self.subTest(name):
+                    with open(path, "wb") as stream:
+                        stream.write(data)
+                    with self.assertRaises(schema.SchemaError) as caught:
+                        schema.load(path)
+                    self.assertIn("scene.json: not a scene file", str(caught.exception))
+                    self.assertNotIn("\n", str(caught.exception))
+            with self.assertRaises(FileNotFoundError):
+                schema.load(os.path.join(tmp, "missing.json"))
+
     def test_minimal_scene(self):
         schema.validate({"schema": schema.SCHEMA, "version": 1})
 
@@ -38,6 +58,8 @@ class SchemaTest(unittest.TestCase):
             (lambda s: s["units"].update(up="X"), "units.up"),
             (lambda s: s["meshes"][0]["faces"].append([0, 0, 1]), "meshes[0].faces[6]"),
             (lambda s: s["meshes"][0]["faces"].append([0, 1, 99]), "meshes[0].faces[6]"),
+            (lambda s: s["meshes"][0]["faces"].append([0, 1, [2]]), "meshes[0].faces[6]"),
+            (lambda s: s["meshes"][0]["faces"].append([0, 1, {}]), "meshes[0].faces[6]"),
             (lambda s: s["meshes"][0]["normals"].pop(), "meshes[0].normals"),
             (lambda s: s["meshes"][0]["uvs"][0].append([0, 0]), "meshes[0].uvs[0]"),
             (lambda s: s["meshes"][0]["face_materials"].__setitem__(0, 7), "meshes[0].face_materials[0]"),
@@ -50,6 +72,7 @@ class SchemaTest(unittest.TestCase):
             (lambda s: s["skeletons"][0]["bones"][2].update(name="mid"), "duplicate bone name"),
             (lambda s: s["skeletons"][0]["bones"][1].update(matrix=[[1, 0, 0]]), "bones[1].matrix"),
             (lambda s: s["animations"][0]["tracks"][0].update(bone="nose"), "tracks[0].bone"),
+            (lambda s: s["animations"][0]["tracks"][0].update(bone=["mid"]), "tracks[0].bone"),
             (lambda s: s["animations"][0]["tracks"][0].update(frames=[1, 1, 30]), "strictly increasing"),
             (lambda s: s["animations"][0]["tracks"][0]["rotation"].pop(), "tracks[0].rotation"),
             (lambda s: s["objects"][0].update(skeleton=0), "at most one of"),
@@ -84,6 +107,13 @@ class SchemaTest(unittest.TestCase):
         for change, expect in cases:
             with self.subTest(expect=expect):
                 self.broken(change, expect)
+
+    def test_messages_are_one_line(self):
+        self.scene["objects"][4].update(name="two\nlines", armature=0)
+        with self.assertRaises(schema.SchemaError) as caught:
+            schema.validate(self.scene)
+        self.assertIn('"two lines"', str(caught.exception))
+        self.assertNotIn("\n", str(caught.exception))
 
     def test_skinned_mesh_needs_a_compatible_armature(self):
         """A skinned mesh object without its armature would build vertex groups with no armature modifier and

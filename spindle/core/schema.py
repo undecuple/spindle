@@ -82,6 +82,7 @@ Extensions (all optional; the defaults keep the behaviour above):
 validate() checks the scene's own structure. check_textures() checks, before a build, that every texture file it
 names is a regular file that can be opened for reading; the CLI runs both before it builds anything.
 """
+import json
 import os
 
 ROLES = ("base_color", "normal", "emission", "metallic_roughness", "occlusion", "other")
@@ -115,7 +116,7 @@ class SchemaError(ValueError):
 
 
 def _fail(path, text):
-    raise SchemaError(f"{path}: {text}")
+    raise SchemaError(" ".join(f"{path}: {text}".splitlines()))  # one line, whatever a name in the scene holds
 
 
 def _number(value):
@@ -239,6 +240,16 @@ def _blend(blend, path):
         _properties(blend["raw"], f"{path}.raw")
 
 
+def load(path):
+    """The JSON in a scene file, not validated yet. Raises OSError when the file can't be opened, and SchemaError when
+    its text is not JSON that Python can read: cut off, not UTF-8, a number too long or lists nested too deep."""
+    with open(path, encoding="utf-8") as stream:
+        try:
+            return json.load(stream)
+        except (ValueError, RecursionError) as error:
+            raise SchemaError(f"{path}: not a scene file: {error}") from None
+
+
 def validate(scene):
     """Check a scene dict and return it. Raises SchemaError on the first problem."""
     if not isinstance(scene, dict):
@@ -310,8 +321,9 @@ def validate(scene):
         if not isinstance(faces, list) or not faces:
             _fail(f"{p}.faces", "expected at least one face")
         for f, face in enumerate(faces):
-            if (not isinstance(face, list) or len(face) < 3 or len(set(face)) != len(face)
-                    or not all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v < count for v in face)):
+            if (not isinstance(face, list) or len(face) < 3
+                    or not all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v < count for v in face)
+                    or len(set(face)) != len(face)):
                 _fail(f"{p}.faces[{f}]", f"expected 3 or more distinct vertex indices below {count}")
         if "normals" in mesh:
             _vectors(mesh["normals"], 3, count, f"{p}.normals")
@@ -380,7 +392,7 @@ def validate(scene):
             q = f"{p}.tracks[{t}]"
             if not isinstance(track, dict):
                 _fail(q, "expected an object")
-            if names is not None and track.get("bone") not in names:
+            if names is not None and (not isinstance(track.get("bone"), str) or track["bone"] not in names):
                 _fail(f"{q}.bone", "expected the name of a bone in the animation's skeleton")
             if names is None and "bone" in track:
                 _fail(f"{q}.bone", "object animation tracks have no bone")

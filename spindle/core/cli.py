@@ -121,8 +121,7 @@ def main(argv):
                 print(f"{reader.id}\t{reader.label}\t{' '.join(reader.extensions)}")
             return 0
         if args.command == "scene":
-            with open(args.scene, encoding="utf-8") as stream:
-                scene = json.load(stream)
+            scene = schema.load(args.scene)
             schema.check_textures(schema.validate(scene), os.path.dirname(os.path.abspath(args.scene)))
             code = finish_or_fail(scene, os.path.dirname(os.path.abspath(args.scene)), args.out, args.blend,
                                   args.cameras, args.instance_colors, args.record)
@@ -143,7 +142,7 @@ def main(argv):
                               args.cameras, args.instance_colors, args.record)
         finished = code == 0
         return code
-    except (OSError, json.JSONDecodeError, schema.SchemaError, registry.RegistryError) as error:
+    except (OSError, schema.SchemaError, registry.RegistryError) as error:
         print(f"spindle: {error}", file=sys.stderr)
         return 2
     finally:

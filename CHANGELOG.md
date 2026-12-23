@@ -5,6 +5,11 @@ All notable changes to Spindle are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Command line: a scene file that isn't readable JSON (not UTF-8, a number too long, nested too deep) and a scene with a
+  list or an object where a face's vertex index or a track's bone name belongs are bad input, exit 2 in one line; they
+  ended in a traceback and exit 1. A line break in a name no longer splits a scene's error message.
+
 ## [0.1.1] - 2026-12-22
 
 A bug-fix release. Three failures now end with the exit code and the one-line message the README
