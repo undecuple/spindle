@@ -601,6 +601,15 @@ class TodsEnvironmentTest(TodsTest):
         root = self.level()["objects"][0]["properties"]
         self.assertIs(root["environment.fog_implausible"], True)
 
+    def test_tie_table_with_rows_of_no_bytes_fails(self):
+        main = bytearray(tods_main(extra=level_sections()))
+        sections = struct.unpack_from(">I", main, 8)[0]
+        (row,) = [32 + 16 * i for i in range(sections) if struct.unpack_from(">I", main, 32 + 16 * i)[0] == 0x3400]
+        struct.pack_into(">I", main, row + 12, 0)
+        self.cache(bytes(main), level_vertices())
+        with self.assertRaisesRegex(ValueError, "Tie table"):
+            self.level()
+
     def test_cube_without_cube_bit_is_skipped(self):
         self.cache(tods_main(extra=level_sections(cube_word=0x8502)), level_vertices())
         scene, root, objects = self.skipped_part("cubemap.0", "cube bit")
