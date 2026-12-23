@@ -182,11 +182,11 @@ def option_problems(reader, path, options, environ=None):
 
 
 def check_options(reader, path, options, environ=None):
-    """Raise OptionError naming every problem option_problems() finds; return a copy of the options."""
+    """Raise OptionError naming every problem option_problems() finds; return the options that have a value."""
     problems = option_problems(reader, path, options, environ)
     if problems:
         raise OptionError(f"{reader.id}: " + "; ".join(problems))
-    return dict(options)
+    return {name: value for name, value in options.items() if value}
 
 
 def run_reader(reader, path, options):

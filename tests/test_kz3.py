@@ -170,6 +170,17 @@ class LevelTest(Kz3Case):
         rock = next(m for m in scene["materials"] if m["name"] == "rock")
         self.assertEqual(rock["properties"]["kz3_samplers"], "inSampler0,inSampler1,inSampler_LM")
 
+    def test_empty_texture_folder_is_none(self):
+        # "--option textures=" wrote the textures into the current folder, the game's own if the CLI ran there.
+        readers = registry.Registry()
+        registry.load_formats(target=readers)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.data)
+        before = sorted(os.listdir(self.data))
+        scene = quiet(registry.run_reader, readers.get("kz3.level"), self.core, self.options(textures=""))
+        self.assertEqual(sorted(os.listdir(self.data)), before)
+        self.assertEqual(scene["textures"], [])
+
     def test_occluders_option(self):
         scene = self.read(occluders="1")
         self.assertEqual(len(next(m for m in scene["meshes"] if m["name"] == "sheet")["faces"]), 2)
